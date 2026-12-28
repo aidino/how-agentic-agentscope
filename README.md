@@ -16,7 +16,7 @@ Mỗi chương đi theo một mạch thống nhất:
 
 | Chương | Chủ đề | Trọng tâm AgentScope 2.0.13 | Mã nguồn | Trạng thái |
 | --- | --- | --- | --- | --- |
-| Ch 1 | Nhận thức về Agent | `Agent`, `ReActConfig`, `DeepSeekChatModel`, `Toolkit`, `EventBase`, `launch_console` | `code/chapter01/` | ⬜ |
+| Ch 1 | Nhận thức về Agent | `Agent`, `ReActConfig`, `DeepSeekChatModel`, `Toolkit`, `EventBase`, `launch_console` | `code/chapter01/` | ✅ |
 | Ch 2 | Công cụ & Thực thi | `ToolBase`, `ToolMiddlewareBase`, `MCPClient` (StdIO), `LocalSkillLoader`, `ToolGroup`, `PermissionEngine` | `code/chapter02/` | ⬜ |
 | Ch 3 | Hiểu ngữ cảnh | `ContextConfig`, `Offloader`, `ReplyBudgetControlMiddleware`, `TracingMiddleware`, `ModelRouterMiddleware` | `code/chapter03/` | ⬜ |
 | Ch 4 | Tri thức & Ký ức | `KnowledgeBase`, `ZvecStore`, `LocalEmbeddingModel`, `RAGMiddleware`, `AgenticMemoryMiddleware` | `code/chapter04/` | ⬜ |
