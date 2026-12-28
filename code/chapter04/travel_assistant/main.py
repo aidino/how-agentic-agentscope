@@ -20,7 +20,12 @@ from agentscope.middleware import (
     RAGMiddleware,
 )
 from agentscope.model import ChatModelBase
-from agentscope.permission import PermissionContext, PermissionMode
+from agentscope.permission import (
+    PermissionBehavior,
+    PermissionContext,
+    PermissionMode,
+    PermissionRule,
+)
 from agentscope.permission._context import AdditionalWorkingDirectory
 from agentscope.rag import KnowledgeBase
 from agentscope.state import AgentState
@@ -542,7 +547,22 @@ async def build_travel_assistant_v4(
     state_kwargs: dict[str, Any] = {}
     if session_id:
         state_kwargs["session_id"] = session_id
-    if memory_backend == "agentic":
+    if memory_backend == "sqlite":
+        # Cho phép tool ghi SQLite đã khóa cứng (user_id, task_id) chạy không dừng ASK dưới PermissionMode.DEFAULT.
+        state_kwargs["permission_context"] = PermissionContext(
+            mode=PermissionMode.DEFAULT,
+            allow_rules={
+                "save_travel_preference": [
+                    PermissionRule(
+                        tool_name="save_travel_preference",
+                        rule_content=None,
+                        behavior=PermissionBehavior.ALLOW,
+                        source="session",
+                    ),
+                ],
+            },
+        )
+    else:
         # Cho phép công cụ Write ghi tệp bộ nhớ Markdown chỉ trong phạm vi `memory_dir`.
         mem_key = str(memory_dir.resolve())
         state_kwargs["permission_context"] = PermissionContext(

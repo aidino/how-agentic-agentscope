@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 from agentscope.agent import Agent
 from agentscope.event import HintBlockEvent
 from agentscope.formatter import DeepSeekChatFormatter
-from agentscope.message import TextBlock, UserMsg
+from agentscope.message import TextBlock, ToolCallBlock, UserMsg
 from agentscope.middleware import RAGMiddleware
 from agentscope.model import ChatModelBase, ChatResponse, ChatUsage, FinishedReason
 from agentscope.rag import ApproxTokenChunker, Chunk, TextParser, VectorSearchResult
@@ -21,6 +22,7 @@ from chapter04.travel_assistant.main import (
     DEFAULT_PREFS_DB_PATH,
     PreferenceMemoryStore,
     RevisionConflict,
+    build_travel_assistant_v4,
 )
 from chapter04.travel_assistant.rag_setup import (
     DEFAULT_GUIDES_DIR,
@@ -34,9 +36,14 @@ from shared.embeddings import LocalEmbeddingModel
 
 
 class _DummyChatModel(ChatModelBase):
-    """Model giả lập deterministic phục vụ kiểm thử RAGMiddleware offline."""
+    """Model giả lập deterministic phục vụ kiểm thử RAGMiddleware và tool permission offline."""
 
-    def __init__(self, reply_text: str = "ok") -> None:
+    def __init__(
+        self,
+        reply_text: str = "ok",
+        *,
+        responses: list[ChatResponse] | None = None,
+    ) -> None:
         super().__init__(
             credential=None,
             model="dummy-chat",
@@ -46,6 +53,8 @@ class _DummyChatModel(ChatModelBase):
             context_size=8192,
         )
         self._reply_text = reply_text
+        self._responses = list(responses or [])
+        self._idx = 0
         self.calls: list[dict[str, Any]] = []
         self.formatter = DeepSeekChatFormatter()
 
@@ -67,6 +76,10 @@ class _DummyChatModel(ChatModelBase):
                 "tools": tools,
             }
         )
+        if self._idx < len(self._responses):
+            resp = self._responses[self._idx]
+            self._idx += 1
+            return resp
         return ChatResponse(
             content=[TextBlock(text=self._reply_text)],
             is_last=True,
@@ -385,5 +398,83 @@ async def test_rag_middleware_static_mode_and_agent_list_tools(tmp_path: Path) -
             if getattr(b, "type", None) == "hint" and "KnowledgeBase" in getattr(b, "source", "")
         ]
         assert remaining_kb_hints == []
+    finally:
+        await kb.vector_store.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_save_travel_preference_executes_without_ask(tmp_path: Path) -> None:
+    """Backend mặc định sqlite cấp ALLOW rule cho save_travel_preference để không treo ASK."""
+    emb = LocalEmbeddingModel()
+    kb = await build_travel_knowledge_base(
+        docs_dir=DEFAULT_GUIDES_DIR,
+        db_dir=tmp_path / "zvec_pref_perm",
+        embedding_model=emb,
+    )
+    prefs_db = tmp_path / "prefs.db"
+    dummy = _DummyChatModel(
+        responses=[
+            ChatResponse(
+                content=[
+                    ToolCallBlock(
+                        id="call_save_pref_1",
+                        name="save_travel_preference",
+                        input=json.dumps(
+                            {
+                                "field": "dietary_allergy",
+                                "value": "dị ứng hải sản",
+                                "source": "Tôi bị dị ứng hải sản.",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    )
+                ],
+                is_last=True,
+                finished_reason=FinishedReason.COMPLETED,
+                usage=ChatUsage(input_tokens=60, output_tokens=20, time=0.01),
+            ),
+            ChatResponse(
+                content=[TextBlock(text="Đã lưu sở thích dị ứng hải sản.")],
+                is_last=True,
+                finished_reason=FinishedReason.COMPLETED,
+                usage=ChatUsage(input_tokens=80, output_tokens=15, time=0.01),
+            ),
+        ]
+    )
+    try:
+        agent, _, _ = await build_travel_assistant_v4(
+            kb=kb,
+            model=dummy,
+            memory_backend="sqlite",
+            prefs_db_path=prefs_db,
+            workspace_dir=tmp_path / "ws",
+            user_id="traveler-perm",
+            task_id="dalat-perm",
+        )
+        events = []
+        final_msg = None
+        async for item in agent.reply_stream(
+            UserMsg(name="user", content="Hãy nhớ tôi bị dị ứng hải sản."),
+            yield_final_msg=True,
+        ):
+            if hasattr(item, "get_text_content"):
+                final_msg = item
+            else:
+                events.append(item)
+
+        assert not any(
+            str(getattr(getattr(ev, "type", None), "value", "")).lower() == "require_user_confirm"
+            for ev in events
+        ), f"save_travel_preference không được treo ở require_user_confirm: {events}"
+        assert final_msg is not None
+        assert "Đã lưu sở thích" in final_msg.get_text_content()
+
+        reloaded = PreferenceMemoryStore(prefs_db)
+        prefs = reloaded.get_current_preferences(
+            user_id="traveler-perm",
+            task_id="dalat-perm",
+        )
+        assert prefs["dietary_allergy"].value == "dị ứng hải sản"
+        assert prefs["dietary_allergy"].source == "Tôi bị dị ứng hải sản."
     finally:
         await kb.vector_store.__aexit__(None, None, None)
