@@ -55,6 +55,7 @@ DEEPSEEK_API_KEY=sk-...
 
 - File `.env` đã nằm trong `.gitignore` — **tuyệt đối không commit khóa API lên Git**.
 - Hàm `shared.config.load_deepseek_credential()` kiểm tra cả biến môi trường `DEEPSEEK_API_KEY` lẫn file `.env` ở thư mục gốc repo, và từ chối giá trị mẫu `your_deepseek_api_key_here`.
+- Biến tùy chọn `DEEPSEEK_MODEL` và `LOCAL_EMBEDDING_MODEL` có thể đặt trong `.env` hoặc export ở shell (ưu tiên `os.environ` > `.env` > giá trị mặc định).
 - Cả hai model **`deepseek-chat`** và **`deepseek-reasoner`** (có `thinking_block_*` events) đã được kiểm chứng hoạt động với cấu hình `DeepSeekChatModel` của AgentScope 2.0.13.
 
 ---
@@ -65,7 +66,7 @@ DeepSeek API hiện chỉ hỗ trợ văn bản (không có embedding endpoint).
 
 - **Model mặc định:** `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`
 - **Số chiều vector:** `384`
-- **Dung lượng:** ~0.22 GB (tải từ Hugging Face ở lần chạy đầu tiên; có thể đổi bằng biến `LOCAL_EMBEDDING_MODEL`)
+- **Dung lượng:** ~0.22 GB (tải từ Hugging Face ở lần chạy đầu tiên; có thể đổi bằng biến `LOCAL_EMBEDDING_MODEL` trong shell hoặc `.env` sang model nằm trong `fastembed.TextEmbedding.list_supported_models()`)
 - **Lưu ý tải model (`hf-xet`):** `shared.embeddings` tự đặt `HF_HUB_DISABLE_XET=1` trước khi nạp `fastembed` để tránh lỗi `File exists (os error 17)` từ `hf-xet==1.8.2` trên Linux. Nếu bạn gọi `fastembed` trực tiếp từ script riêng, hãy export `HF_HUB_DISABLE_XET=1`.
 - **Cache bền vững (tùy chọn):** Mặc định `fastembed` lưu cache tại `/tmp/fastembed_cache`. Nếu muốn giữ lại qua các lần khởi động lại máy, export `FASTEMBED_CACHE_PATH=$HOME/.cache/fastembed`.
 

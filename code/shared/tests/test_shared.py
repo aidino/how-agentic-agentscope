@@ -1,18 +1,26 @@
 import code as stdlib_code
 import json
+import re
 import urllib.request
+from pathlib import Path
 
 import agentscope
 import pytest
 from agentscope.agent import Agent
 from agentscope.message import UserMsg
 
+import shared.config as shared_config
 from shared.config import (
+    DEFAULT_DEEPSEEK_MODEL,
     create_deepseek_model,
     has_deepseek_api_key,
     load_deepseek_credential,
 )
-from shared.embeddings import LocalEmbeddingModel, start_local_embedding_server
+from shared.embeddings import (
+    DEFAULT_LOCAL_EMBEDDING_MODEL,
+    LocalEmbeddingModel,
+    start_local_embedding_server,
+)
 from shared.trace_view import (
     TraceSummary,
     collect_agent_trace,
@@ -102,6 +110,66 @@ def test_placeholder_deepseek_key_rejected(monkeypatch, tmp_path):
     assert has_deepseek_api_key(env_path=sample_env) is False
     with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
         load_deepseek_credential(env_path=sample_env)
+
+
+def test_env_model_overrides_and_precedence(monkeypatch, tmp_path):
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_EMBEDDING_MODEL", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-dummy-key-offline")
+
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "DEEPSEEK_MODEL=deepseek-reasoner\n"
+        "LOCAL_EMBEDDING_MODEL=minishlab/potion-multilingual-128M\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(shared_config, "_REPO_ROOT", tmp_path)
+
+    # 1. Default `.env` is read when os.environ does not set the override
+    llm_from_dotenv = create_deepseek_model()
+    emb_from_dotenv = LocalEmbeddingModel()
+    assert llm_from_dotenv.model == "deepseek-reasoner"
+    assert emb_from_dotenv.model == "minishlab/potion-multilingual-128M"
+    assert emb_from_dotenv.dimensions == 256
+
+    # 2. os.environ wins over `.env`
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-chat")
+    monkeypatch.setenv("LOCAL_EMBEDDING_MODEL", DEFAULT_LOCAL_EMBEDDING_MODEL)
+    assert create_deepseek_model().model == "deepseek-chat"
+    assert LocalEmbeddingModel().model == DEFAULT_LOCAL_EMBEDDING_MODEL
+
+    # 3. Explicit constructor argument wins over both
+    assert create_deepseek_model(model="deepseek-reasoner").model == "deepseek-reasoner"
+    assert (
+        LocalEmbeddingModel(model="minishlab/potion-multilingual-128M").model
+        == "minishlab/potion-multilingual-128M"
+    )
+
+    # 4. Empty `.env` falls back to code defaults
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_EMBEDDING_MODEL", raising=False)
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("", encoding="utf-8")
+    assert create_deepseek_model(env_path=empty_env).model == DEFAULT_DEEPSEEK_MODEL
+    assert LocalEmbeddingModel(env_path=empty_env).model == DEFAULT_LOCAL_EMBEDDING_MODEL
+
+
+def test_env_example_embedding_models_supported():
+    from fastembed import TextEmbedding
+
+    repo_root = Path(__file__).resolve().parents[3]
+    env_example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    supported = {m["model"] for m in TextEmbedding.list_supported_models()}
+    models = re.findall(
+        r"^\s*#?\s*LOCAL_EMBEDDING_MODEL\s*=\s*(\S+)\s*$",
+        env_example,
+        flags=re.MULTILINE,
+    )
+    assert models, "Không tìm thấy LOCAL_EMBEDDING_MODEL trong .env.example"
+    for model_name in models:
+        assert model_name in supported, (
+            f"Model '{model_name}' trong .env.example không nằm trong danh sách fastembed hỗ trợ"
+        )
 
 
 @pytest.mark.asyncio

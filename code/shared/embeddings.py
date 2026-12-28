@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Literal, Type
 
 from agentscope.credential import CredentialBase
@@ -17,6 +18,8 @@ from agentscope.embedding import (
     EmbeddingResponse,
     EmbeddingUsage,
 )
+
+from shared.config import _read_env_value
 
 DEFAULT_LOCAL_EMBEDDING_MODEL = (
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -67,10 +70,11 @@ class LocalEmbeddingModel(EmbeddingModelBase[str]):
         batch_size: int = 32,
         max_retries: int = 1,
         retry_delay: float = 0.2,
+        env_path: Path | None = None,
     ) -> None:
         resolved_model = (
             model
-            or os.environ.get("LOCAL_EMBEDDING_MODEL", "").strip()
+            or _read_env_value("LOCAL_EMBEDDING_MODEL", env_path=env_path)
             or DEFAULT_LOCAL_EMBEDDING_MODEL
         )
         resolved_dims = (
