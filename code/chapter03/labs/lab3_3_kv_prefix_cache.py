@@ -63,9 +63,9 @@ def run_offline() -> None:
     r_broken_iso = build_prefix_stability_report(head_a, head_b)
     r_broken_rfc = build_prefix_stability_report(rfc_a, rfc_b)
     print("\n=== Đo tỷ lệ trùng tiền tố dài nhất (LCP, `cl100k_base`) ===")
-    print(f"- Tiền tố ổn định (đổi cuối):     {r_stable}")
-    print(f"- ISO timestamp đầu (trùng '2026'): {r_broken_iso}")
-    print(f"- RFC-2822 timestamp đầu:         {r_broken_rfc}")
+    print(f"- Tiền tố ổn định (đổi cuối):              {r_stable}")
+    print(f"- ISO timestamp đầu (trùng '2026-12-29T09:00:'): {r_broken_iso}")
+    print(f"- RFC-2822 timestamp đầu:                  {r_broken_rfc}")
 
 
 async def _call_once(model, system_text: str, user_text: str) -> dict:

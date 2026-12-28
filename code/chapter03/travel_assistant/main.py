@@ -7,12 +7,14 @@ import asyncio
 from pathlib import Path
 
 from agentscope.agent import ContextConfig
+from agentscope.classifier import ClassifierModelBase
 from agentscope.message import UserMsg
 from agentscope.middleware import (
     ChatModelCandidate,
     ModelRouterMiddleware,
     ReplyBudgetControlMiddleware,
 )
+from agentscope.model import ChatModelBase
 
 from chapter03.travel_assistant.context_middleware import (
     DEFAULT_OFFLOAD_DIR,
@@ -29,8 +31,54 @@ DEFAULT_PROMPT = (
 )
 
 
+def build_router_middleware(
+    *,
+    max_input_tokens: int,
+    fast_model: ChatModelBase | None = None,
+    deep_model: ChatModelBase | None = None,
+    classifier_model: ClassifierModelBase | ChatModelBase | None = None,
+) -> tuple[ChatModelBase, ModelRouterMiddleware]:
+    """Khởi tạo cặp model + ModelRouterMiddleware và đồng bộ `context_size = max_input_tokens`."""
+    resolved_fast = fast_model or create_deepseek_model(
+        model="deepseek-chat",
+        temperature=0.0,
+        thinking_enable=False,
+        max_tokens=800,
+    )
+    resolved_deep = deep_model or create_deepseek_model(
+        model="deepseek-reasoner",
+        thinking_enable=True,
+        max_tokens=4096,
+    )
+    resolved_classifier = classifier_model or create_deepseek_model(
+        model="deepseek-chat",
+        temperature=0.0,
+        thinking_enable=False,
+        max_tokens=100,
+    )
+    resolved_fast.context_size = max_input_tokens
+    resolved_deep.context_size = max_input_tokens
+    router = ModelRouterMiddleware(
+        classifier_model=resolved_classifier,
+        candidates=[
+            ChatModelCandidate(
+                name="fast",
+                model=resolved_fast,
+                description="Tra cứu ngắn, câu hỏi đơn giản hoặc chỉ đọc một thông tin.",
+            ),
+            ChatModelCandidate(
+                name="deep",
+                model=resolved_deep,
+                description="Tối ưu lịch trình nhiều ràng buộc (ngân sách, mưa chiều, giờ rời trung tâm).",
+            ),
+        ],
+    )
+    return resolved_fast, router
+
+
 async def run_cli(args: argparse.Namespace) -> None:
     extra_middlewares = []
+    default_model: ChatModelBase | None = None
     if args.budget > 0:
         extra_middlewares.append(
             ReplyBudgetControlMiddleware(
@@ -40,44 +88,15 @@ async def run_cli(args: argparse.Namespace) -> None:
             )
         )
     if args.use_router:
-        fast_model = create_deepseek_model(
-            model="deepseek-chat",
-            temperature=0.0,
-            thinking_enable=False,
-            max_tokens=800,
+        default_model, router_mw = build_router_middleware(
+            max_input_tokens=args.max_input_tokens,
         )
-        deep_model = create_deepseek_model(
-            model="deepseek-reasoner",
-            thinking_enable=True,
-            max_tokens=4096,
-        )
-        classifier = create_deepseek_model(
-            model="deepseek-chat",
-            temperature=0.0,
-            thinking_enable=False,
-            max_tokens=100,
-        )
-        extra_middlewares.append(
-            ModelRouterMiddleware(
-                classifier_model=classifier,
-                candidates=[
-                    ChatModelCandidate(
-                        name="fast",
-                        model=fast_model,
-                        description="Tra cứu ngắn, câu hỏi đơn giản hoặc chỉ đọc một thông tin.",
-                    ),
-                    ChatModelCandidate(
-                        name="deep",
-                        model=deep_model,
-                        description="Tối ưu lịch trình nhiều ràng buộc (ngân sách, mưa chiều, giờ rời trung tâm).",
-                    ),
-                ],
-            )
-        )
+        extra_middlewares.append(router_mw)
 
     agent, cache_mw = build_context_agent(
         max_input_tokens=args.max_input_tokens,
         offload_dir=Path(args.offload_dir),
+        model=default_model,
         tool_result_limit=args.tool_result_limit,
         middlewares=extra_middlewares,
     )

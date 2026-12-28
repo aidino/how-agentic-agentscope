@@ -423,3 +423,27 @@ def test_kv_cache_memory_formula() -> None:
         bytes_per_element=2,
     )
     assert kv_bytes == 1_073_741_824  # chính xác 1 GiB
+
+
+def test_cli_router_propagates_max_input_tokens() -> None:
+    """build_router_middleware của CLI đồng bộ context_size=max_input_tokens cho cả hai model ứng viên."""
+    from chapter03.travel_assistant.main import build_router_middleware
+
+    fast = _DummyChatModel(model_name="deepseek-chat", context_size=65536)
+    deep = _DummyChatModel(model_name="deepseek-reasoner", context_size=65536)
+    clf = _DummyChatModel(model_name="classifier", context_size=65536)
+
+    default_model, router = build_router_middleware(
+        max_input_tokens=12_345,
+        fast_model=fast,
+        deep_model=deep,
+        classifier_model=clf,
+    )
+
+    assert default_model is fast
+    assert fast.context_size == 12_345
+    assert deep.context_size == 12_345
+    assert router._models["fast"] is fast
+    assert router._models["deep"] is deep
+    assert router._models["fast"].context_size == 12_345
+    assert router._models["deep"].context_size == 12_345

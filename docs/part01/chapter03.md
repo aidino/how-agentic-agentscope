@@ -127,7 +127,7 @@ Trong đó hệ số `2` là hai bản `K` và `V`, và $H_{\text{kv}}$ là **s�
 
 Ở quy mô ứng dụng dùng API như DeepSeek, **Prefix Cache** đi xa hơn một bước: tái sử dụng KV Cache **xuyên qua nhiều request khác nhau** miễn là chuỗi token đầu vào **trùng khớp tuyệt đối từ token 0** (theo từng block của server — thực nghiệm trên DeepSeek cho thấy bội số **64 token**). Lưu ý hai điều dễ nhầm:
 
-- **Prefix Cache ≠ Answer Cache:** Cache chỉ tái sử dụng phép tính mã hóa tiền tố đầu vào; LLM vẫn *sinh câu trả lời mới* cho mỗi lần gọi (xem A2 vẫn đổi tên khách sạn gợi ý so với A1 ở Bảng 5.3!).
+- **Prefix Cache ≠ Answer Cache:** Cache chỉ tái sử dụng phép tính mã hóa tiền tố đầu vào; LLM vẫn *sinh câu trả lời mới* cho mỗi lần gọi (xem bước B vẫn đổi tên khách sạn gợi ý so với A1 ở Bảng 5.3!).
 - **Khác biệt ở đầu phá hủy toàn bộ phần sau:** Đưa timestamp, ID phiên hay thứ tự tool ngẫu nhiên lên đầu `system_prompt` sẽ cắt đứt chuỗi tiền tố chung ngay ở token đầu tiên.
 
 ```mermaid
@@ -318,7 +318,7 @@ Toàn bộ số liệu dưới đây được trích nguyên văn từ các lầ
 
 **Đo tỷ lệ trùng tiền tố dài nhất (`cl100k_base`, trên trích đoạn ~4.606 token của `long_hotel_catalog.txt`):**
 - Tiền tố ổn định (đổi yêu cầu ở cuối): **`4.580 / 4.606` = `99,4%`** trùng tiền tố.
-- ISO timestamp ở đầu (`2026-12-29...` vs `2026-...` / `2025-...`): tụt về **`11 / 4.609` = `0,2%`** (chỉ trùng vài token tiêu đề/năm `"202"`).
+- ISO timestamp ở đầu (`2026-12-29T09:00:01Z` vs `2026-12-29T09:00:07Z`): tụt về **`11 / 4.609` = `0,2%`** (chỉ trùng 11 token của phần đầu `2026-12-29T09:00:`).
 - RFC-2822 timestamp ở đầu (`Mon, 29 Dec...` vs `Tue, 30 Dec...`): tụt thẳng về **`0 / 4.613` = `0,0%`**.
 
 ### 5.3. Live 1: DeepSeek Prefix Cache Hit vs Miss (Prefix > 4.300 token)
