@@ -850,7 +850,7 @@ def build_harness_toolkit(
 ) -> Toolkit:
     """Xây dựng `Toolkit` chuẩn AgentScope 2.0.13 cho Travel Assistant v2."""
     resolved_data = (data_dir or DEFAULT_DATA_DIR).resolve()
-    resolved_plan = (plan_dir or (resolved_data / "_runtime_plans")).resolve()
+    resolved_plan = (plan_dir or (resolved_data.parent / "outputs" / "plans")).resolve()
     active_middlewares = (
         list(middlewares) if middlewares is not None else [RecoveryToolMiddleware()]
     )

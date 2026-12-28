@@ -359,3 +359,14 @@ async def test_optimistic_lock_and_idempotent_booking(tmp_path: Path) -> None:
     assert d1["booking_id"] == d2["booking_id"]
     assert d1["deduplicated"] is False
     assert d2["deduplicated"] is True
+
+
+async def test_default_plan_dir_is_gitignored_outputs() -> None:
+    """plan_dir mặc định của build_harness_toolkit phải nằm trong code/chapter02/outputs/."""
+    toolkit = build_harness_toolkit(skills_dir=DEFAULT_SKILLS_DIR, include_groups=True)
+    read_plan_tool = await toolkit.get_tool("read_plan")
+    save_plan_tool = await toolkit.get_tool("save_plan")
+    assert read_plan_tool is not None and save_plan_tool is not None
+    expected_dir = (DEFAULT_DATA_DIR.parent / "outputs" / "plans").resolve()
+    assert read_plan_tool._plan_dir == expected_dir
+    assert save_plan_tool._plan_dir == expected_dir

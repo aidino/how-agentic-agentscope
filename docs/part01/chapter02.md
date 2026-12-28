@@ -39,20 +39,23 @@ Trong [`how-agentic`](https://github.com/datawhalechina/how-agentic), **Agent Lo
 
 ```mermaid
 flowchart LR
-    LLM["LLM đề xuất tool_call<br/>(id, name, arguments JSON)"] --> PARSE["1. Parse & Repair JSON<br/>(_json_loads_with_repair)"]
-    PARSE --> VIS{"2. Tool khả dụng?<br/>(basic + activated_groups)"}
-    VIS -- "Không" --> ERR_VIS["ToolGroupInactiveError /<br/>ToolNotFoundError"]
-    VIS -- "Có" --> PERM["3. PermissionEngine<br/>(deny → ask → read-only → tool → allow → mode)"]
+    LLM["LLM đề xuất tool_call<br/>(id, name, arguments JSON)"] --> VIS{"1. check_tool_available?<br/>(basic + activated_groups)"}
+    VIS -- "Không" --> ERR_VIS["AgentOrientedException<br/>(ToolGroupInactiveError / NotFound)"]
+    VIS -- "Có" --> PARSE["2. Parse & Repair JSON<br/>(_json_loads_with_repair)"]
+    PARSE --> JSV{"3. jsonschema.validate<br/>(input_schema)"}
+    JSV -- "Sai schema" --> ERR_JS["AgentOrientedException<br/>(ERROR trước Permission/Middleware)"]
+    JSV -- "Hợp lệ" --> PERM["4. PermissionEngine<br/>(deny → ask → read-only → tool → allow → mode)"]
     PERM -- "DENY" --> RES_DENY["ToolResultState.DENIED"]
     PERM -- "ASK" --> HITL["Chờ người dùng xác nhận (HITL)<br/>(DONT_ASK → đổi thành DENY)"]
-    PERM -- "ALLOW" --> MW["4. ToolMiddlewareBase (Onion)<br/>RecoveryToolMiddleware"]
-    MW --> VAL["5. ParamsBase.model_validate<br/>+ điều kiện thực thi (path/version/lock)"]
+    PERM -- "ALLOW" --> CALL["5. Toolkit.call_tool →<br/>ToolMiddlewareBase (RecoveryToolMiddleware)"]
+    CALL --> VAL["6. ParamsBase.model_validate<br/>+ điều kiện thực thi (path/version/lock)"]
     VAL --> EXEC["Thực thi thật / MCP StdIO"]
     EXEC -- "Exception / ValidationError" --> REC["Chuẩn hóa ToolChunk ERROR<br/>(invalid_fields + hint, không traceback)"]
     EXEC -- "OK" --> OK["ToolChunk SUCCESS<br/>(gắn đúng tool_call_id)"]
     REC --> LOOP["Trả ToolResponse về Agent Loop"]
     OK --> LOOP
     ERR_VIS --> LOOP
+    ERR_JS --> LOOP
     RES_DENY --> LOOP
 ```
 
@@ -189,17 +192,31 @@ Toàn bộ API dưới đây đã được **kiểm chứng trực tiếp trong 
    - Bắt `pydantic.ValidationError` → trích gọn `invalid_fields` (`field`, `type`, `message`) + `expected_schema` + `hint`.
    - Bắt `TypeError` / `ValueError` → giải thích gọn tham số sai kèm `hint`.
    - Bắt mọi `Exception` còn lại → **không rò rỉ traceback**, đồng thời phân biệt gợi ý theo `tool.is_read_only` (nếu là tool ghi, nhắc rõ *unknown outcome* và khuyên `read_plan` hoặc giữ nguyên `idempotency_key`).
-   - *Lưu ý ranh giới:* Trong `Toolkit.call_tool`, `_json_loads_with_repair` chạy **trước** khi vào `tool_func(**kwargs)`. Nếu JSON bị cắt cụt không sửa được thì `Toolkit` tự phát `ToolChunk(ERROR)`; mọi lỗi validation Pydantic và runtime trong `call()` đều đi qua `RecoveryToolMiddleware`.
+   - *Ranh giới thực tế khi chạy qua `Agent._execute_tool_call` (`agentscope/agent/_agent.py:2610-2648`):*
+     1. `self.toolkit.check_tool_available(...)` chạy **đầu tiên** (`ToolGroupInactiveError` / `ToolNotFoundError` → `AgentOrientedException` → `ToolResultState.ERROR`).
+     2. `_json_loads_with_repair(tool_call.input, tool.input_schema)`.
+     3. **`jsonschema.validate(parsed_input, tool.input_schema)`** — nếu sai kiểu hoặc thiếu trường so với schema, `Agent` ném `AgentOrientedException` và trả `ToolResultState.ERROR` (`"Input validation failed for tool ..."`) **trước cả `PermissionEngine` lẫn `RecoveryToolMiddleware`!** (Riêng `AskUser` chạy thêm `AskUserParams.model_validate`).
+     4. `PermissionEngine.check_permission(...)`.
+     5. Chỉ khi quyết định là `ALLOW`, `Toolkit.call_tool()` mới chạy tới `ToolMiddlewareBase` (`RecoveryToolMiddleware`) và `ParamsBase.model_validate` bên trong `call()`.
+     - *Do đó:* `Agent` chặn trước các lỗi sai JSON Schema; còn `RecoveryToolMiddleware` gánh toàn bộ lỗi nghiệp vụ/Pydantic vượt ngoài JSON Schema, ngoại lệ runtime, lỗi kết nối MCP/IO, **và** cả lỗi sai kiểu/thiếu trường khi gọi trực tiếp qua `Toolkit.call_tool()` (như trong Lab 2-1, Lab 2-2 và unit test offline).
 
-2. **6 bước đánh giá của `PermissionEngine` (`agentscope/permission/_engine.py`):**
+2. **6 bước đánh giá & khác biệt 5 `PermissionMode` (`agentscope/permission/_engine.py:213-599`):**
    Trong `PermissionMode.DEFAULT`, thứ tự ưu tiên là bất biến:
-   1. `deny_rules` → `DENY` *(luôn thắng ở cả 5 mode)*.
+   1. `deny_rules` → `DENY` *(luôn thắng ở mọi mode)*.
    2. `ask_rules` → `ASK` *(chặn cả đường tắt read-only ở Bước 3!)*.
    3. Read-only fast path (`await tool.check_read_only(tool_input)`) → `ALLOW`.
    4. `await tool.check_permissions(tool_input, context)` → `ALLOW` / `DENY` / safety `ASK` (`bypass_immune=True` không bị `allow_rules` ghi đè ở `DEFAULT`/`ACCEPT_EDITS`).
    5. `allow_rules` → `ALLOW`.
-   6. Fallback theo mode: `DEFAULT` → `ASK`, `EXPLORE` → `DENY`, `DONT_ASK` → **chuyển mọi `ASK` thành `DENY`**, `BYPASS` → `ALLOW`.
-   - *Hệ quả thực chiến:* Vì Bước 3 chạy **trước** Bước 5, việc thêm `PermissionRule(ALLOW)` cho một tool `is_read_only=True` là thừa; ngược lại, nếu muốn tắt tự động duyệt cho tool chỉ đọc (`auto_approve_readonly=False`), `build_permission_engine` **phải** ghi thêm `ask_rules` ở Bước 2.
+   6. Fallback theo mode (`DEFAULT` → `ASK`, `ACCEPT_EDITS` → `ASK`, `EXPLORE` → `DENY`, `DONT_ASK` → `DENY`, `BYPASS` → `ALLOW`).
+
+   | `PermissionMode` | Bước 1 (`deny_rules`) & 2 (`ask_rules`) | Bước 3 (read-only) | Bước 4 (`tool.check_permissions`) | Bước 5 (`allow_rules`) | Bước 6 (fallback) |
+   | --- | --- | --- | --- | --- | --- |
+   | **`DEFAULT`** | Áp dụng đủ (`DENY` / `ASK`) | `ALLOW` | Áp dụng đủ (kể cả safety `ASK`) | `ALLOW` | `ASK` |
+   | **`EXPLORE`** | Áp dụng đủ (`DENY` / `ASK`) | `ALLOW` | **Bỏ qua** (không gọi) | **Bỏ qua** (không thể tự cấp quyền ghi) | `DENY` |
+   | **`DONT_ASK`** | `deny` → `DENY`; **`ask` → đổi thành `DENY`** | `ALLOW` | Áp dụng (`safety ASK` → **đổi thành `DENY`**) | `ALLOW` | `DENY` |
+   | **`BYPASS`** | Áp dụng đủ (vẫn tôn trọng `ask_rules`!) | `ALLOW` | `ALLOW`/`DENY` giữ nguyên; **bỏ qua mọi `ASK` kể cả `bypass_immune=True`** | `ALLOW` | `ALLOW` |
+
+   - *Hệ quả thực chiến:* Vì Bước 3 chạy **trước** Bước 5, việc thêm `PermissionRule(ALLOW)` cho một tool `is_read_only=True` là thừa; ngược lại, nếu muốn tắt tự động duyệt cho tool chỉ đọc (`auto_approve_readonly=False`), `build_permission_engine` **phải** ghi thêm `ask_rules` ở Bước 2. Còn `ACCEPT_EDITS` giống `DEFAULT` nhưng các tool tệp (`Write`/`Edit`...) tự trả `ALLOW` ở Bước 4 cho đường dẫn nằm trong thư mục làm việc.
 
 3. **Cảnh báo bảo mật mặc định của `MCPClient` (`agentscope/mcp/_mcp_client.py`):**
    **`trust_annotations` mặc định là `True`!** Khi giữ mặc định, bất kỳ MCP server nào tự gắn `ToolAnnotations(read_only_hint=True)` đều được `MCPTool` tin tưởng gán `self.is_read_only = True`, kéo theo Bước 3 tự động `ALLOW` ở mọi mode — kể cả `EXPLORE` và `DONT_ASK`! Đặt `trust_annotations=False` buộc hệ thống bỏ qua annotation tự khai báo và đòi `PermissionRule` allowlist tường minh. Ngoài ra:
