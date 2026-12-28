@@ -1,0 +1,359 @@
+# DANH MỤC LƯU TRÚ ĐÀ LẠT (DỮ LIỆU MÔ PHỎNG HỌC TẬP — CHƯƠNG 3)
+# Lưu ý: Toàn bộ giá phòng, mã khách sạn, số điện thoại, chính sách và ưu đãi đều là
+# dữ liệu giả lập phục vụ bài tập Offload, Compaction và Read-back. Phải xác nhận lại
+# thông tin thật trước khi khởi hành.
+
+[KHU VỰC 1: TRUNG TÂM HỒ XUÂN HƯƠNG (PHƯỜNG 1 & PHƯỜNG 2)]
+
+## 01. dalat-hx-01 | Khách sạn Hồ Xanh Central
+- Giá tham khảo: 950.000 VND/đêm | Hạng: 3 sao | Yên tĩnh: không (mặt tiền đường lớn)
+- Khoảng cách tới Hồ Xuân Hương: 200 m | Tự nhận phòng: không (lễ tân 24/7)
+- Tiện ích: Thang máy, bữa sáng buffet cơ bản, giữ hành lý miễn phí.
+- Chính sách hủy: Miễn phí trước 48 giờ; hủy muộn phạt 1 đêm đầu.
+- Ghi chú: Phù hợp khách đi nhóm hoặc thích sầm uất buổi tối gần chợ đêm Đà Lạt; phòng mặt tiền có tiếng xe máy đến 23:00.
+
+## 02. dalat-hx-02 | Sương Mai Boutique Hotel
+- Giá tham khảo: 780.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có (hẻm nhỏ cách đường chính 80 m)
+- Khoảng cách tới Hồ Xuân Hương: 600 m | Tự nhận phòng: có (mã khóa cửa điện tử)
+- Tiện ích: Ban công nhỏ, trà atiso miễn phí, không gian đọc sách ở tầng áp mái.
+- Chính sách hủy: Miễn phí trước 72 giờ; đổi ngày miễn phí 1 lần.
+- Ghi chú: Dễ đi bộ ra quán bánh mì xíu mại buổi sáng; cầu thang bộ 3 tầng, không phù hợp mang hành lý quá nặng.
+
+## 03. dalat-hx-03 | Nhà Nghỉ Gió Cao Nguyên
+- Giá tham khảo: 420.000 VND/đêm | Hạng: Nhà nghỉ | Yên tĩnh: trung bình
+- Khoảng cách tới Hồ Xuân Hương: 900 m | Tự nhận phòng: không
+- Tiện ích: Wifi, nước nóng, thuê xe máy tại sảnh.
+- Chính sách hủy: Không hoàn tiền với giá khuyến mãi.
+- Ghi chú: Phòng nhỏ 16 m2, cách âm hạn chế; phù hợp lưu trú tiết kiệm một đêm.
+
+## 04. dalat-hx-04 | Đồi Sương Residence
+- Giá tham khảo: 1.150.000 VND/đêm | Hạng: Căn hộ dịch vụ | Yên tĩnh: có
+- Khoảng cách tới Hồ Xuân Hương: 750 m | Tự nhận phòng: có (hộp chìa khóa sảnh)
+- Tiện ích: Bếp nhỏ, máy giặt chung, cửa sổ kính lớn cách âm 2 lớp.
+- Chính sách hủy: Miễn phí trước 5 ngày; sau đó thu 50% tổng đơn.
+- Ghi chú: Không gian sạch sẽ, hợp lưu trú từ 3 đêm trở lên hoặc làm việc từ xa.
+
+## 05. dalat-hx-05 | Bách Thảo Inn
+- Giá tham khảo: 640.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới Hồ Xuân Hương: 850 m | Tự nhận phòng: có (gửi mã qua tin nhắn trước 12:00)
+- Tiện ích: Vườn cây nhỏ, máy sưởi mini cho đêm lạnh, nước uống lọc miễn phí.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Nhân viên thân thiện, hay gợi ý quán ăn địa phương bình dân không phục vụ khách đoàn.
+
+## 06. dalat-hx-06 | Khách sạn Phố Đêm Plaza
+- Giá tham khảo: 890.000 VND/đêm | Hạng: 3 sao | Yên tĩnh: không (sát khu chợ đêm)
+- Khoảng cách tới Hồ Xuân Hương: 400 m | Tự nhận phòng: không
+- Tiện ích: Nhà hàng tầng trệt, dịch vụ đưa đón sân bay có thu phí.
+- Chính sách hủy: Miễn phí trước 24 giờ.
+- Ghi chú: Vị trí thuận tiện mua sắm đặc sản, nhưng âm thanh náo nhiệt kéo dài tới 00:30 cuối tuần.
+
+## 07. dalat-hx-07 | Lữ Quán Mây Nhẹ
+- Giá tham khảo: 550.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới Hồ Xuân Hương: 1.100 m | Tự nhận phòng: có
+- Tiện ích: Sân thượng ngắm hoàng hôn, góc cà phê phin tự pha, kệ sách du lịch.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Không có chỗ đỗ ô tô tận cửa, taxi dừng cách cổng 40 m.
+
+## 08. dalat-hx-08 | Tầng Mây Suites
+- Giá tham khảo: 1.480.000 VND/đêm | Hạng: 4 sao | Yên tĩnh: có
+- Khoảng cách tới Hồ Xuân Hương: 500 m | Tự nhận phòng: không
+- Tiện ích: Bữa sáng tự chọn, phòng gym nhỏ, quầy lounge trà chiều.
+- Chính sách hủy: Miễn phí trước 7 ngày.
+- Ghi chú: Chất lượng ổn định nhưng vượt ngân sách lưu trú tiết kiệm cho 1 người.
+
+## 09. dalat-hx-09 | Nhà Gỗ Nhỏ Phường 2
+- Giá tham khảo: 690.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới Hồ Xuân Hương: 1.250 m | Tự nhận phòng: có
+- Tiện ích: Ốp gỗ thông, rèm dày chắn sáng, lò sưởi điện.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Gần đường Phan Đình Phùng nhiều quán bánh căn và phở địa phương.
+
+## 10. dalat-hx-10 | Bình Minh Lakeview Hotel
+- Giá tham khảo: 1.050.000 VND/đêm | Hạng: 3 sao | Yên tĩnh: trung bình
+- Khoảng cách tới Hồ Xuân Hương: 150 m | Tự nhận phòng: không
+- Tiện ích: Phòng nhìn thẳng ra hồ, ban công rộng, điều hòa hai chiều.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Cảnh đẹp sáng sớm nhưng giá cao vào dịp cuối tuần và lễ hội hoa.
+
+[KHU VỰC 2: ĐỒI ROBIN, RỪNG THÔNG & PHƯỜNG 3 - PHƯỜNG 4]
+
+## 11. dalat-rf-11 | Mộc Garden Homestay
+- Giá tham khảo: 620.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 1.8 km | Tự nhận phòng: có (mã PIN gửi trước 1 ngày)
+- Tiện ích: Sân vườn thông nhỏ, phòng đọc sách chung, trà nóng miễn phí.
+- Chính sách hủy: Miễn phí trước 48 giờ; hoàn tiền trong 3 ngày làm việc.
+- Ghi chú: Nằm khu dân cư yên tĩnh gần đường 3/4, gọi taxi vào trung tâm khoảng 8 phút.
+
+## 12. dalat-rf-12 | Thông Reo Cabin
+- Giá tham khảo: 830.000 VND/đêm | Hạng: Cabin gỗ | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 2.6 km | Tự nhận phòng: có
+- Tiện ích: Cửa sổ hướng đồi thông, bàn gỗ viết lách, đèn vàng ấm.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Ban đêm nhiệt độ xuống thấp hơn trung tâm khoảng 2 độ C; có sẵn áo khoác mỏng và chăn dày.
+
+## 13. dalat-rf-13 | Rừng Mưa Lodge
+- Giá tham khảo: 760.000 VND/đêm | Hạng: Lodge | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.1 km | Tự nhận phòng: có
+- Tiện ích: Mái hiên che mưa ngồi ngắm thông, bếp dùng chung, dù trong suốt miễn phí.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Đặc biệt thư giãn vào các buổi chiều mưa Đà Lạt; đường vào hơi dốc nhưng taxi đi tới tận sân.
+
+## 14. dalat-rf-14 | Dốc Sương Villa
+- Giá tham khảo: 1.290.000 VND/đêm | Hạng: Villa boutique | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 2.4 km | Tự nhận phòng: không
+- Tiện ích: Bồn tắm gỗ, ăn sáng kiểu Việt phục vụ tận phòng.
+- Chính sách hủy: Miễn phí trước 5 ngày.
+- Ghi chú: Chỉ nhận tối thiểu 2 đêm vào thứ Sáu–Chủ Nhật.
+
+## 15. dalat-rf-15 | An Nhiên Pine House
+- Giá tham khảo: 590.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 2.9 km | Tự nhận phòng: có
+- Tiện ích: Không gian tối giản kiểu Nhật, máy khuếch tán tinh dầu thông, trà gừng.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Quy định giữ yên tĩnh tuyệt đối sau 22:00, rất hợp khách đi một mình đọc sách.
+
+## 16. dalat-rf-16 | Bếp Củi Homestay
+- Giá tham khảo: 480.000 VND/đêm | Hạng: Homestay | Yên tĩnh: trung bình
+- Khoảng cách tới trung tâm: 2.2 km | Tự nhận phòng: có
+- Tiện ích: Sân BBQ buổi tối, giao lưu khách du lịch bụi.
+- Chính sách hủy: Miễn phí trước 24 giờ.
+- Ghi chú: Không khí vui vẻ, nhưng cuối tuần thường có nhạc acoustic đến 22:30.
+
+## 17. dalat-rf-17 | Hoa Cỏ Mây Bungalow
+- Giá tham khảo: 720.000 VND/đêm | Hạng: Bungalow | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.4 km | Tự nhận phòng: có
+- Tiện ích: Vườn cẩm tú cầu, ghế đọc sách ngoài hiên, nước nóng năng lượng mặt trời kết hợp điện.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Cần gọi xe công nghệ trước 10 phút vào giờ cao điểm sáng.
+
+## 18. dalat-rf-18 | Gác Thông Studio
+- Giá tham khảo: 660.000 VND/đêm | Hạng: Studio | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 2.0 km | Tự nhận phòng: có
+- Tiện ích: Cửa kính tròn nhìn ra rừng thông, bàn làm việc lớn, đèn đọc sách riêng.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Không có TV trong phòng để giữ không gian tĩnh lặng.
+
+## 19. dalat-rf-19 | Đồi Tĩnh Retreat
+- Giá tham khảo: 1.560.000 VND/đêm | Hạng: Retreat | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 4.0 km | Tự nhận phòng: không
+- Tiện ích: Lớp thiền buổi sáng, thư viện nhỏ, bữa sáng thực dưỡng.
+- Chính sách hủy: Miễn phí trước 7 ngày.
+- Ghi chú: Vượt ngân sách 4.500.000 VND nếu ở 2 đêm kèm ăn uống, taxi.
+
+## 20. dalat-rf-20 | Tiệm Ngủ Mưa Rào
+- Giá tham khảo: 540.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 2.7 km | Tự nhận phòng: có
+- Tiện ích: Góc pha pour-over miễn phí, tai nghe chống ồn cho khách mượn.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Phòng gác mái có cửa sổ trần, nghe tiếng mưa rơi rất rõ vào mùa mưa.
+
+[KHU VỰC 3: HỒ TUYỀN LÂM & ĐƯỜNG ĐẤT SÉT]
+
+## 21. dalat-tl-21 | Bến Lặng Lakehouse
+- Giá tham khảo: 980.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 6.5 km | Tự nhận phòng: có
+- Tiện ích: Lối đi bộ riêng ven hồ Tuyền Lâm, thuyền kayak thuê theo giờ.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Buổi sáng có sương mù phủ mặt hồ; di chuyển taxi vào trung tâm tốn khoảng 90.000 VND/lượt.
+
+## 22. dalat-tl-22 | Rừng Thông Tuyền Lâm Eco
+- Giá tham khảo: 1.120.000 VND/đêm | Hạng: Eco resort | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 7.2 km | Tự nhận phòng: không
+- Tiện ích: Nhà hàng ven hồ, xe đạp miễn phí, đường mòn đi bộ trong rừng thông.
+- Chính sách hủy: Miễn phí trước 5 ngày.
+- Ghi chú: Phù hợp nghỉ dưỡng trọn gói tại chỗ, ít hàng quán bình dân xung quanh.
+
+## 23. dalat-tl-23 | Lều Sương Camp & Cabin
+- Giá tham khảo: 520.000 VND/đêm | Hạng: Glamping | Yên tĩnh: trung bình
+- Khoảng cách tới trung tâm: 7.8 km | Tự nhận phòng: không
+- Tiện ích: Lửa trại tối, bữa sáng bánh mì ốp la.
+- Chính sách hủy: Không hoàn tiền khi trời mưa nhẹ; chỉ dời lịch nếu có bão.
+- Ghi chú: Phòng vệ sinh chung bên ngoài; không khuyến khích cho người cần giấc ngủ sâu khi mưa lớn.
+
+## 24. dalat-tl-24 | Ven Hồ An Bình
+- Giá tham khảo: 860.000 VND/đêm | Hạng: Villa nhỏ | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 6.1 km | Tự nhận phòng: có
+- Tiện ích: Bàn trà hướng hồ, sân cỏ rộng, dịch vụ gọi taxi theo lịch đặt trước.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Có sẵn bếp ấm để khách tự pha trà nóng vào buổi chiều.
+
+## 25. dalat-tl-25 | Lam Viên Sanctuary
+- Giá tham khảo: 1.850.000 VND/đêm | Hạng: Resort 4 sao | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 8.5 km | Tự nhận phòng: không
+- Tiện ích: Hồ bơi nước ấm, spa thảo mộc, bến thuyền riêng.
+- Chính sách hủy: Miễn phí trước 10 ngày.
+- Ghi chú: Giá cao, vượt xa hạn mức chuyến đi cá nhân tiết kiệm.
+
+## 26. dalat-tl-26 | Nhà Nhỏ Bên Đập
+- Giá tham khảo: 670.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 6.8 km | Tự nhận phòng: có
+- Tiện ích: Sân thượng nhìn đồi thông và đập nước, wifi mạnh ổn định.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Không có cửa hàng tiện lợi gần, nên mua nước và đồ ăn nhẹ từ trung tâm.
+
+## 27. dalat-tl-27 | Tùng Lâm Wood Cottage
+- Giá tham khảo: 910.000 VND/đêm | Hạng: Cottage | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 7.0 km | Tự nhận phòng: có
+- Tiện ích: Nội thất gỗ mộc, sofa đọc sách cạnh cửa sổ sát đất.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Vào chiều thứ Bảy thường kín phòng sớm, cần kiểm tra trước ít nhất 2 tuần.
+
+## 28. dalat-tl-28 | Khu Vườn Thông Reo
+- Giá tham khảo: 790.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 6.4 km | Tự nhận phòng: có
+- Tiện ích: Xe trung chuyển 2 chuyến/ngày vào trung tâm (sáng 08:30, chiều 17:00).
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Giờ xe cố định có thể không khớp lịch ra sân bay lúc 16:00 ngày 3.
+
+[KHU VỰC 4: LÀNG HOA VẠN THÀNH & PHƯỜNG 5]
+
+## 29. dalat-vt-29 | Vườn Hoa An Lạc
+- Giá tham khảo: 580.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.3 km | Tự nhận phòng: có
+- Tiện ích: Ban công nhìn xuống nhà kính trồng hoa, bếp nhỏ, sân phơi nắng.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Sáng sớm khá trong lành; cách quán bánh căn bình dân 600 m.
+
+## 30. dalat-vt-30 | Nhà Kính Hoàng Hôn
+- Giá tham khảo: 640.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.8 km | Tự nhận phòng: có
+- Tiện ích: Cửa sổ đón nắng chiều, trà hoa cúc nhà làm.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Tối có ánh đèn nhà kính từ xa nhưng được lắp rèm cản sáng 95%.
+
+## 31. dalat-vt-31 | Gió Lành Farmstay
+- Giá tham khảo: 510.000 VND/đêm | Hạng: Farmstay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 4.5 km | Tự nhận phòng: có
+- Tiện ích: Vườn rau hữu cơ, hái dâu theo mùa, không gian yên ả.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Đường đất ngắn 200 m hơi trơn khi mưa chiều kéo dài.
+
+## 32. dalat-vt-32 | Mùa Hoa Boutique
+- Giá tham khảo: 730.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.1 km | Tự nhận phòng: có
+- Tiện ích: Bàn đọc sách rộng, ghế bành gỗ, ấm siêu tốc và phin cà phê gốm.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Không gian sạch sẽ, hợp khách đi một mình thích chụp ảnh hoa buổi sáng.
+
+## 33. dalat-vt-33 | Đồi Cúc Hotel
+- Giá tham khảo: 610.000 VND/đêm | Hạng: 2 sao | Yên tĩnh: trung bình
+- Khoảng cách tới trung tâm: 2.8 km | Tự nhận phòng: không
+- Tiện ích: Lễ tân đến 22:00, gửi xe máy miễn phí.
+- Chính sách hủy: Miễn phí trước 24 giờ.
+- Ghi chú: Gần trục đường chính đi Tà Nung nên giờ cao điểm sáng có tiếng xe tải nhỏ.
+
+## 34. dalat-vt-34 | Tiệm Trà Xóm Hoa
+- Giá tham khảo: 560.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 3.5 km | Tự nhận phòng: có
+- Tiện ích: Tiệm trà nhỏ tầng trệt mở cửa 08:00–20:00, giảm 15% cho khách lưu trú.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Đóng cửa yên tĩnh hoàn toàn sau 20:30.
+
+[KHU VỰC 5: TRẠI MÁT, ĐỒI CHÈ CẦU ĐẤT & PHƯỜNG 11]
+
+## 35. dalat-tm-35 | Săn Mây Trại Mát House
+- Giá tham khảo: 650.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 8.0 km | Tự nhận phòng: có
+- Tiện ích: Sân ngắm thung lũng mây, máy pha espresso, chăn điện.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Phù hợp nếu muốn dậy 05:00 ngắm mây; taxi ra sân bay Liên Khương mất khoảng 55 phút.
+
+## 36. dalat-tm-36 | Chùa Ve Chai Garden
+- Giá tham khảo: 490.000 VND/đêm | Hạng: Homestay | Yên tĩnh: trung bình
+- Khoảng cách tới trung tâm: 7.4 km | Tự nhận phòng: có
+- Tiện ích: Gần ga Trại Mát, có thể đi tàu cổ về ga Đà Lạt.
+- Chính sách hủy: Miễn phí trước 24 giờ.
+- Ghi chú: Cuối tuần có tiếng còi tàu du lịch vào ban ngày.
+
+## 37. dalat-tm-37 | Đồi Chè Panorama
+- Giá tham khảo: 880.000 VND/đêm | Hạng: Cabin | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 18.0 km | Tự nhận phòng: có
+- Tiện ích: Tầm nhìn đồi chè rộng, bữa sáng nóng tại phòng.
+- Chính sách hủy: Miễn phí trước 5 ngày.
+- Ghi chú: Xa trung tâm, chi phí taxi khứ hồi lớn; không hợp lịch trình chậm 3N2Đ tập trung nội thành.
+
+## 38. dalat-tm-38 | Sương Phố Núi Retreat
+- Giá tham khảo: 1.090.000 VND/đêm | Hạng: Retreat | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 9.2 km | Tự nhận phòng: không
+- Tiện ích: Phòng xông hơi khô, thư viện sách kiến trúc, sân thượng hướng Đông.
+- Chính sách hủy: Miễn phí trước 7 ngày.
+- Ghi chú: Giờ nhận phòng khá nghiêm ngặt (14:00–19:00).
+
+## 39. dalat-tm-39 | Gió Đồi Coffee & Stay
+- Giá tham khảo: 570.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới trung tâm: 7.9 km | Tự nhận phòng: có
+- Tiện ích: Quán cà phê nhỏ yên tĩnh tại tầng lửng, wifi tốc độ cao.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Quán chỉ mở cho khách lưu trú sau 17:00 để đảm bảo không gian tĩnh lặng.
+
+[KHU VỰC 6: PHƯỜNG 9, PHƯỜNG 10 & KHU DI SẢN KIẾN TRÚC PHÁP (GẦN GA ĐÀ LẠT)]
+
+## 40. dalat-p10-40 | Di Sản Trần Hưng Đạo Villa
+- Giá tham khảo: 1.380.000 VND/đêm | Hạng: Villa cổ | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 700 m | Tự nhận phòng: không
+- Tiện ích: Kiến trúc Pháp cổ, vườn hoa hồng, trà chiều miễn phí.
+- Chính sách hủy: Miễn phí trước 7 ngày.
+- Ghi chú: Chỉ nhận trẻ em trên 10 tuổi; phù hợp khách yêu kiến trúc cổ và không gian yên tĩnh.
+
+## 41. dalat-p10-41 | Biệt Thự Lá Thông
+- Giá tham khảo: 840.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 900 m | Tự nhận phòng: có
+- Tiện ích: Tường đá dày cách âm tự nhiên, phòng sinh hoạt chung có lò sưởi gỗ.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Có dốc đá nhỏ dẫn lên sảnh, nhân viên hỗ trợ xách vali nếu báo trước.
+
+## 42. dalat-p10-42 | Villa Thông Xanh 42 (Mục Đặc Biệt Cuối Danh Mục)
+- Giá tham khảo: 680.000 VND/đêm | Hạng: Boutique di sản | Yên tĩnh: có (khu biệt thự Pháp cũ, không xe lớn)
+- Khoảng cách tới Ga Đà Lạt: 550 m | Tự nhận phòng: có (smart-lock mã riêng gửi 09:00 ngày nhận phòng)
+- Tiện ích: Phòng đọc sách kính mái che mưa miễn phí mở tới 22:00, trà ô long nóng miễn phí, cửa sổ 2 lớp hướng rừng thông nhỏ.
+- Chính sách hủy & ngoại lệ quan trọng: Miễn phí hủy trước 36 giờ. **Ngoại lệ trả phòng muộn (mã ưu đãi `DOC-SACH-3N2D`):** Khách đi một mình đặt từ 2 đêm được **trả phòng muộn miễn phí tới 15:30** ngày cuối (không phụ thu 50%) và được gửi hành lý miễn phí tại tủ khóa điện tử để kịp rời trung tâm trước 16:00 ra sân bay Liên Khương.
+- Phụ thu mùa mưa: **Không phụ thu**, nhưng nếu nhận phòng trước 10:30 sẽ thu thêm 100.000 VND (trừ khi để hành lý trước ở tủ khóa miễn phí).
+- Ghi chú xác minh: Mã ưu đãi `DOC-SACH-3N2D` và giá 680.000 VND/đêm chỉ là dữ liệu mô phỏng học tập để kiểm chứng cơ chế offload + read-back ở cuối tệp.
+
+## 43. dalat-p9-43 | Nhà Sách Bên Ga
+- Giá tham khảo: 600.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 350 m | Tự nhận phòng: có
+- Tiện ích: Bộ sưu tập sách kiến trúc Đà Lạt, cà phê đen/nâu miễn phí buổi sáng.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Thuận tiện đi bộ ra Ga Đà Lạt và các quán cà phê cổ đường Yersin.
+
+## 44. dalat-p9-44 | Hẻm Cẩm Tú Cầu House
+- Giá tham khảo: 530.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 1.1 km | Tự nhận phòng: có
+- Tiện ích: Sân nhỏ trồng hoa, bàn trà ngoài hiên có mái che mưa.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Không có chỗ đỗ ô tô lớn; taxi 4 chỗ vào được cách cổng 20 m.
+
+## 45. dalat-p9-45 | Góc Yersin Cozy Stay
+- Giá tham khảo: 710.000 VND/đêm | Hạng: Boutique | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 450 m | Tự nhận phòng: có
+- Tiện ích: Máy sưởi gốm, ánh sáng vàng ấm, góc làm việc cắm sạc nhiều cổng.
+- Chính sách hủy: Miễn phí trước 72 giờ.
+- Ghi chú: Nằm giữa Hồ Xuân Hương và Ga Đà Lạt, đi bộ buổi sáng rất dễ chịu.
+
+## 46. dalat-p10-46 | Quang Trung Quiet Corner
+- Giá tham khảo: 640.000 VND/đêm | Hạng: Studio | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 800 m | Tự nhận phòng: có
+- Tiện ích: Khóa số tự động, rèm chắn sáng tuyệt đối, góc đọc sách cạnh cửa sổ kính.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Gần tuyến đường có taxi 24/7, dễ di chuyển ra sân bay Liên Khương trong 35–40 phút.
+
+## 47. dalat-p10-47 | Khu Vườn Cổ Thụ
+- Giá tham khảo: 920.000 VND/đêm | Hạng: Villa nhỏ | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 1.0 km | Tự nhận phòng: không
+- Tiện ích: Vườn cây cổ thụ lâu năm, ăn sáng bánh mì xíu mại nóng tại hiên nhà.
+- Chính sách hủy: Miễn phí trước 5 ngày.
+- Ghi chú: Hạn chế ánh nắng buổi chiều do tán cây rậm, không khí mát mẻ quanh năm.
+
+## 48. dalat-p9-48 | Lặng Lẽ Homestay
+- Giá tham khảo: 560.000 VND/đêm | Hạng: Homestay | Yên tĩnh: có
+- Khoảng cách tới Ga Đà Lạt: 1.3 km | Tự nhận phòng: có
+- Tiện ích: Giường đơn gọn gàng cho khách solo, bếp pha trà miễn phí, không gian không khói thuốc.
+- Chính sách hủy: Miễn phí trước 48 giờ.
+- Ghi chú: Nằm cuối hẻm cụt nên hầu như không có tiếng còi xe cả ngày lẫn đêm.
+
+[PHỤ LỤC TỔNG HỢP CUỐI TÀI LIỆU]
+- Số lượng cơ sở lưu trú mô phỏng: 48 mục (`dalat-hx-01` đến `dalat-p9-48`).
+- Khoảng giá: 420.000 VND/đêm đến 1.850.000 VND/đêm (chưa kiểm chứng thực tế).
+- Mã xác thực đọc lại phần cuối danh mục (Read-Back Verification Token): `DALAT-TAIL-VERIFIED-2026`.
+- Ghi chú chung cho Agent: Nếu bạn đang chỉ thấy đoạn đầu danh mục kèm `<<<TRUNCATED>>>`, tuyệt đối không đoán chính sách của mục `dalat-p10-42` hoặc mã xác thực cuối tệp — hãy đọc lại tệp đã offload bằng `read_offloaded_file`.
