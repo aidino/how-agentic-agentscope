@@ -1,0 +1,126 @@
+import code as stdlib_code
+import json
+import urllib.request
+
+import agentscope
+import pytest
+from agentscope.agent import Agent
+from agentscope.message import UserMsg
+
+from shared.config import (
+    create_deepseek_model,
+    has_deepseek_api_key,
+    load_deepseek_credential,
+)
+from shared.embeddings import LocalEmbeddingModel, start_local_embedding_server
+from shared.trace_view import (
+    TraceSummary,
+    collect_agent_trace,
+    format_trace_markdown,
+)
+
+
+def test_agentscope_version_pinned():
+    assert agentscope.__version__ == "2.0.13"
+    assert hasattr(stdlib_code, "InteractiveConsole")
+
+
+def test_missing_deepseek_key_raises_clear_error(monkeypatch, tmp_path):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    empty_env = tmp_path / ".env"
+    empty_env.write_text("", encoding="utf-8")
+    assert has_deepseek_api_key(env_path=empty_env) is False
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+        load_deepseek_credential(env_path=empty_env)
+
+
+@pytest.mark.asyncio
+async def test_local_embedding_vietnamese_similarity():
+    emb = LocalEmbeddingModel()
+    resp = await emb(
+        ["du lịch Đà Lạt mùa thu", "kinh nghiệm đi Đà Lạt", "bộ nhớ đệm CPU L1"]
+    )
+    assert len(resp.embeddings) == 3
+    assert len(resp.embeddings[0]) == emb.dimensions
+
+    def cos(a, b):
+        dot = sum(x * y for x, y in zip(a, b))
+        na = sum(x * x for x in a) ** 0.5
+        nb = sum(x * x for x in b) ** 0.5
+        return dot / (na * nb)
+
+    assert cos(resp.embeddings[0], resp.embeddings[1]) > cos(
+        resp.embeddings[0], resp.embeddings[2]
+    )
+
+
+def test_format_trace_markdown_includes_metrics():
+    s = TraceSummary(
+        2,
+        ["search_flights"],
+        120,
+        45,
+        80,
+        40,
+        512.3,
+        "Xong",
+        ["reply_start", "reply_end"],
+    )
+    md = format_trace_markdown(s, title="Demo")
+    assert "search_flights" in md and "80" in md and "120" in md
+
+
+def test_local_embedding_server_openai_compatible():
+    base_url, shutdown = start_local_embedding_server()
+    try:
+        with urllib.request.urlopen(f"{base_url}/health", timeout=10) as resp:
+            health = json.loads(resp.read().decode("utf-8"))
+        assert health["status"] == "ok"
+        assert health["dimensions"] == 384
+
+        req = urllib.request.Request(
+            f"{base_url}/v1/embeddings",
+            data=json.dumps({"input": ["xin chào Đà Lạt", "hà nội mùa thu"]}).encode(
+                "utf-8"
+            ),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        assert payload["object"] == "list"
+        assert len(payload["data"]) == 2
+        assert len(payload["data"][0]["embedding"]) == 384
+    finally:
+        shutdown()
+
+
+def test_placeholder_deepseek_key_rejected(monkeypatch, tmp_path):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    sample_env = tmp_path / ".env"
+    sample_env.write_text("DEEPSEEK_API_KEY=your_deepseek_api_key_here\n", encoding="utf-8")
+    assert has_deepseek_api_key(env_path=sample_env) is False
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+        load_deepseek_credential(env_path=sample_env)
+
+
+@pytest.mark.asyncio
+async def test_live_deepseek_smoke():
+    if not has_deepseek_api_key():
+        pytest.skip("Chưa cấu hình DEEPSEEK_API_KEY trong môi trường hoặc .env")
+    model = create_deepseek_model(temperature=0.0, max_tokens=64)
+    agent = Agent(
+        name="smoke_tester",
+        system_prompt="Bạn là trợ lý ngắn gọn. Trả lời bằng tiếng Việt trong 1 câu.",
+        model=model,
+    )
+    summary = await collect_agent_trace(
+        agent,
+        UserMsg(name="user", content="Hãy trả lời đúng một từ: SẴN_SÀNG"),
+    )
+    assert summary.final_text.strip() != ""
+    assert summary.input_tokens > 0
+    assert summary.output_tokens > 0
+    assert summary.turns >= 1
+    assert "reply_start" in summary.events
+    assert "reply_end" in summary.events
