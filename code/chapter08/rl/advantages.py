@@ -79,6 +79,7 @@ def compute_gigpo_details(
     gamma: float = 0.9,
     fnorm: Literal["std", "none"] = "std",
     eps: float = 1e-8,
+    terminal_reward_in_step_rewards: bool = False,
 ) -> dict[str, Any]:
     """Tính đầy đủ thành phần GiGPO: `A_E`, `A_S`, `G_t`, anchor buckets và thống kê chẩn đoán.
 
@@ -86,6 +87,10 @@ def compute_gigpo_details(
     - `"reward"`: float (phần thưởng toàn quỹ đạo `R_i`).
     - `"steps"`: list[dict], mỗi bước có `"anchor_state"` (hoặc `"env_state_hash"`) và
       tùy chọn `"step_reward"` (float) + `"action"` (str).
+    - `terminal_reward_in_step_rewards`: mặc định `False` (tự động cộng `traj["reward"]` vào bước
+      cuối khi tính `G_t`, kể cả khi các bước có `step_reward=0.0` hoặc `-0.25`). Chỉ đặt `True`
+      khi caller đã cộng sẵn terminal reward vào `steps[-1]["step_reward"]` (như
+      `build_gigpo_step_records()`).
     """
     if fnorm not in ("std", "none"):
         raise ValueError("fnorm phải là 'std' hoặc 'none'.")
@@ -108,6 +113,7 @@ def compute_gigpo_details(
             "alpha": alpha,
             "gamma": gamma,
             "fnorm": fnorm,
+            "terminal_reward_in_step_rewards": terminal_reward_in_step_rewards,
         }
 
     episode_rewards: list[float] = []
@@ -115,19 +121,14 @@ def compute_gigpo_details(
 
     for traj in trajectories:
         steps = list(traj.get("steps") or [])
-        has_explicit_step_reward = any(
-            step.get("step_reward") is not None for step in steps
-        )
         ep_reward = traj.get("reward")
-        if has_explicit_step_reward:
-            imm_rewards = [float(step.get("step_reward", 0.0) or 0.0) for step in steps]
+        imm_rewards = [float(step.get("step_reward", 0.0) or 0.0) for step in steps]
+        if terminal_reward_in_step_rewards:
             resolved_ep = float(ep_reward) if ep_reward is not None else sum(imm_rewards)
         else:
             resolved_ep = float(ep_reward or 0.0)
-            imm_rewards = [
-                resolved_ep if idx == len(steps) - 1 else 0.0
-                for idx in range(len(steps))
-            ]
+            if steps and ep_reward is not None:
+                imm_rewards[-1] += float(ep_reward)
 
         episode_rewards.append(resolved_ep)
         all_discounted.append(compute_discounted_returns(imm_rewards, gamma=gamma))
@@ -193,6 +194,7 @@ def compute_gigpo_details(
         "alpha": alpha,
         "gamma": gamma,
         "fnorm": fnorm,
+        "terminal_reward_in_step_rewards": terminal_reward_in_step_rewards,
     }
 
 
@@ -203,6 +205,7 @@ def compute_gigpo_advantages(
     gamma: float = 0.9,
     fnorm: Literal["std", "none"] = "std",
     eps: float = 1e-8,
+    terminal_reward_in_step_rewards: bool = False,
 ) -> list[list[float]]:
     """Trả về ma trận combined advantage `A_{i,t} = A_E[i] + alpha * A_S[i, t]` cho từng quỹ đạo."""
     details = compute_gigpo_details(
@@ -211,6 +214,7 @@ def compute_gigpo_advantages(
         gamma=gamma,
         fnorm=fnorm,
         eps=eps,
+        terminal_reward_in_step_rewards=terminal_reward_in_step_rewards,
     )
     return details["combined_advantages"]
 

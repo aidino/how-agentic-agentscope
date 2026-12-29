@@ -118,7 +118,13 @@ async def test_live_returns_revision_openjudge_grpo_vs_gigpo() -> None:
     save_rollouts_jsonl(rollouts, out_file)
     assert out_file.is_file()
 
-    details = compute_gigpo_details(scored_trajectories, alpha=0.5, gamma=0.9, fnorm="std")
+    details = compute_gigpo_details(
+        scored_trajectories,
+        alpha=0.5,
+        gamma=0.9,
+        fnorm="std",
+        terminal_reward_in_step_rewards=True,
+    )
     assert details["anchor_groups_total"] >= 1
     assert details["anchor_hit_ratio"] > 0.0
     assert len(details["combined_advantages"]) == 3

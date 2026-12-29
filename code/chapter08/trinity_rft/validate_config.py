@@ -178,9 +178,12 @@ def validate_trinity_config(yaml_path: Path) -> list[str]:
             else:
                 omega = adv_args.get("omega")
                 if omega is not None and (
-                    not isinstance(omega, (int, float)) or isinstance(omega, bool) or omega < 0
+                    not isinstance(omega, (int, float))
+                    or isinstance(omega, bool)
+                    or not math.isfinite(omega)
+                    or omega < 0
                 ):
-                    errors.append("`algorithm.advantage_fn_args.omega` phải >= 0.")
+                    errors.append("`algorithm.advantage_fn_args.omega` phải là số hữu hạn >= 0.")
                 gamma = adv_args.get("gamma")
                 if gamma is not None and (
                     not isinstance(gamma, (int, float))
@@ -214,6 +217,20 @@ def validate_trinity_config(yaml_path: Path) -> list[str]:
         tbs = buf.get("train_batch_size")
         if tbs is not None and not _is_positive_int(tbs):
             errors.append("`buffer.train_batch_size` phải là số nguyên >= 1.")
+        batch_size = buf.get("batch_size")
+        repeat_times = alg.get("repeat_times") if isinstance(alg, dict) else None
+        if (
+            tbs is not None
+            and _is_positive_int(tbs)
+            and _is_positive_int(batch_size)
+            and _is_positive_int(repeat_times)
+        ):
+            group_batch = batch_size * repeat_times
+            if tbs % group_batch != 0:
+                errors.append(
+                    f"`buffer.train_batch_size` ({tbs}) phải chia hết cho "
+                    f"`buffer.batch_size * algorithm.repeat_times` ({batch_size} * {repeat_times} = {group_batch})."
+                )
 
         exp_in = buf.get("explorer_input")
         if not isinstance(exp_in, dict) or not isinstance(exp_in.get("taskset"), dict):

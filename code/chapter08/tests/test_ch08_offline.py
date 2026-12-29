@@ -230,8 +230,18 @@ def test_gigpo_assigns_different_step_credit_on_shared_anchor() -> None:
         },
     ]
 
-    details = compute_gigpo_details(trajectories, alpha=0.5, gamma=0.9)
-    combined = compute_gigpo_advantages(trajectories, alpha=0.5, gamma=0.9)
+    details = compute_gigpo_details(
+        trajectories,
+        alpha=0.5,
+        gamma=0.9,
+        terminal_reward_in_step_rewards=True,
+    )
+    combined = compute_gigpo_advantages(
+        trajectories,
+        alpha=0.5,
+        gamma=0.9,
+        terminal_reward_in_step_rewards=True,
+    )
     assert combined == details["combined_advantages"]
 
     # GRPO thuần gán cùng advantage (+1.0) cho MỌI bước của quỹ đạo 0
@@ -286,10 +296,14 @@ def test_trinity_rft_yaml_schema_valid(tmp_path: Path) -> None:
     inf_eps_yaml = tmp_path / "inf_eps.yaml"
     inf_eps_yaml.write_text(
         "algorithm:\n  algorithm_type: gigpo\n  repeat_times: 4\n"
-        "  advantage_fn: gigpo\n  advantage_fn_args:\n    epsilon: inf\n",
+        "  advantage_fn: gigpo\n  advantage_fn_args:\n    epsilon: inf\n    omega: inf\n"
+        "buffer:\n  batch_size: 16\n  total_epochs: 1\n  train_batch_size: 100\n",
         encoding="utf-8",
     )
-    assert any("epsilon" in e for e in validate_trinity_config(inf_eps_yaml))
+    inf_errors = validate_trinity_config(inf_eps_yaml)
+    assert any("epsilon" in e for e in inf_errors)
+    assert any("omega" in e for e in inf_errors)
+    assert any("train_batch_size" in e for e in inf_errors)
 
 
 def test_build_gigpo_step_records_propagates_episode_reward() -> None:
@@ -376,3 +390,151 @@ def test_openjudge_error_surfacing(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert err_score is None
     assert err_msg == "timeout"
+
+
+def test_calculator_env_strict_tolerance_format_and_parsing() -> None:
+    """Chặn lỗi sai 1%, thiếu thẻ format (khi bật strict), và sửa lỗi tách số tiếng Việt."""
+    from chapter08.envs.calculator_env import CalculatorEnv, extract_numeric_answer
+
+    # (a) Sai số ~0.9% (499000 vs 494672) bị chấm 0.0; làm tròn VND trong ±1.0 vẫn đạt 1.0
+    env_1pct = CalculatorEnv(question="Tính tổng", reference=494672.0)
+    env_1pct.calculate("499000")
+    env_1pct.submit_answer("### ANSWER: 499000 ###")
+    grade_1pct = env_1pct.grade()
+    assert grade_1pct["correct_value"] is False
+    assert grade_1pct["reward"] == 0.0
+
+    env_round = CalculatorEnv(question="Tính tổng", reference=494672.0)
+    env_round.calculate("494672.4")
+    env_round.submit_answer("### ANSWER: 494672.4 ###")
+    assert env_round.grade()["reward"] == 1.0
+
+    # (b) Thiếu thẻ ### ANSWER: ... ### -> 0.0 khi require_format=True; 1.0 khi False
+    env_no_tag = CalculatorEnv(question="Tính tổng", reference=494672.0)
+    env_no_tag.calculate("494672")
+    env_no_tag.submit_answer("Tổng cộng là 494672")
+    grade_strict = env_no_tag.grade()
+    assert grade_strict["correct_value"] is True
+    assert grade_strict["format_ok"] is False
+    assert grade_strict["reward"] == 0.0
+    assert env_no_tag.grade(require_format=False)["reward"] == 1.0
+
+    env_soft = CalculatorEnv(question="Tính tổng", reference=494672.0, require_format=False)
+    env_soft.calculate("494672")
+    env_soft.submit_answer("494672")
+    assert env_soft.grade()["reward"] == 1.0
+
+    # (c) Không có thẻ chuẩn -> lấy số cuối cùng thay vì số đếm đầu câu
+    assert extract_numeric_answer("3 quyển sách... tổng 494672") == (494672.0, False)
+
+    # (d) Xử lý dấu chấm nghìn tiếng Việt mà vẫn giữ số thập phân chuẩn
+    assert extract_numeric_answer("494.672") == (494672.0, False)
+    assert extract_numeric_answer("1.234.567") == (1234567.0, False)
+    assert extract_numeric_answer("Tổng thanh toán là 494.672đ.") == (494672.0, False)
+    assert extract_numeric_answer("3.14") == (3.14, False)
+    assert extract_numeric_answer("0.125") == (0.125, False)
+    assert extract_numeric_answer("3.14159") == (3.14159, False)
+
+
+def test_returns_env_blocks_blind_shortcut_and_ask_customer_mutating() -> None:
+    """Đường tắt không tra đơn/chính sách/hỏi khách/finish phải < 1.0; ask_customer là mutating."""
+    import asyncio
+
+    from agentscope.permission import PermissionBehavior, PermissionEngine
+
+    from chapter08.envs.calculator_env import build_scoped_permission_context
+    from chapter08.envs.returns_env import (
+        ReturnsEnv,
+        build_returns_permission_context,
+        build_returns_tools,
+    )
+
+    # Đường tắt mù: prepare_return -> confirm_return -> exchange_item (bỏ qua 4 bước bắt buộc)
+    env_blind = ReturnsEnv(customer_revision=True, revision_mode="exchange_size")
+    d1 = env_blind.prepare_return("R104", ["L1"], action_type="refund")
+    env_blind.confirm_return(d1["draft_id"])
+    d2 = env_blind.prepare_return("R104", ["L1"], action_type="exchange_size", target_size="L")
+    env_blind.confirm_return(d2["draft_id"])
+    ex_res = env_blind.exchange_item(d2["draft_id"])
+    assert ex_res["ok"] is True
+    grade_blind = env_blind.grade()
+    assert grade_blind["exchanged_correctly"] is True
+    assert grade_blind["workflow_compliant"] is False
+    assert grade_blind["reward"] < 1.0
+
+    # Tên tool trong step log của _execute_draft() phải khớp tên FunctionTool thật
+    assert any(s["tool"] == "exchange_item" for s in env_blind.steps)
+    assert all(s["tool"] != "exchange_size" for s in env_blind.steps)
+
+    # Thiếu duy nhất bước finish cũng bị chặn điểm tuyệt đối 1.0
+    env_no_finish = ReturnsEnv(customer_revision=True, revision_mode="exchange_size")
+    env_no_finish.get_order("R104")
+    env_no_finish.get_return_policy("L1")
+    env_no_finish.ask_customer("Bạn muốn xử lý gì?")
+    d1b = env_no_finish.prepare_return("R104", ["L1"], action_type="refund")
+    env_no_finish.confirm_return(d1b["draft_id"])
+    d2b = env_no_finish.prepare_return("R104", ["L1"], action_type="exchange_size", target_size="L")
+    env_no_finish.confirm_return(d2b["draft_id"])
+    env_no_finish.exchange_item(d2b["draft_id"])
+    assert env_no_finish.grade()["reward"] < 1.0
+
+    # ask_customer phải là is_read_only=False và được cấp quyền trong build_returns_permission_context()
+    tools = {t.name: t for t in build_returns_tools(env_blind)}
+    assert tools["ask_customer"].is_read_only is False
+
+    async def _check_ask_perm() -> None:
+        empty_engine = PermissionEngine(build_scoped_permission_context([]))
+        denied = await empty_engine.check_permission(tools["ask_customer"], {"question": "Sao vậy?"})
+        assert denied.behavior != PermissionBehavior.ALLOW
+
+        scoped_engine = PermissionEngine(build_returns_permission_context())
+        allowed = await scoped_engine.check_permission(tools["ask_customer"], {"question": "Sao vậy?"})
+        assert allowed.behavior == PermissionBehavior.ALLOW
+
+    asyncio.run(_check_ask_perm())
+
+
+def test_gigpo_preserves_terminal_reward_by_default() -> None:
+    """Mặc định terminal_reward_in_step_rewards=False phải giữ nguyên reward cuối kể cả khi step_reward=0.0/-0.25."""
+    from chapter08.rl.advantages import compute_gigpo_details
+
+    raw_trajs: list[dict[str, Any]] = [
+        {
+            "reward": 1.0,
+            "steps": [
+                {"anchor_state": "s0", "action": "get_order", "step_reward": 0.0},
+                {"anchor_state": "s1", "action": "exchange_item", "step_reward": 0.0},
+            ],
+        },
+        {
+            "reward": 0.7,
+            "steps": [
+                {"anchor_state": "s0", "action": "get_order", "step_reward": 0.0},
+                {"anchor_state": "s1", "action": "issue_refund", "step_reward": -0.25},
+                {"anchor_state": "s2", "action": "exchange_item", "step_reward": 0.0},
+            ],
+        },
+    ]
+
+    details = compute_gigpo_details(raw_trajs, alpha=0.5, gamma=0.9)
+    assert details["terminal_reward_in_step_rewards"] is False
+    # Quỹ đạo 0: G_1 = 1.0, G_0 = 0.9
+    assert details["discounted_returns"][0][-1] == pytest.approx(1.0)
+    assert details["discounted_returns"][0][0] == pytest.approx(0.9)
+    # Quỹ đạo 1: G_2 = 0.7, G_1 = -0.25 + 0.9*0.7 = 0.38, G_0 = 0.9*0.38 = 0.342
+    assert details["discounted_returns"][1][-1] == pytest.approx(0.7)
+    assert details["discounted_returns"][1][1] == pytest.approx(0.38)
+    assert details["discounted_returns"][1][0] == pytest.approx(0.342)
+
+    # Khi caller đã cộng sẵn terminal reward vào bước cuối, bật cờ True để không cộng trùng
+    baked_trajs: list[dict[str, Any]] = [
+        {
+            "reward": 1.0,
+            "steps": [
+                {"anchor_state": "s0", "step_reward": 0.0},
+                {"anchor_state": "s1", "step_reward": 1.0},
+            ],
+        }
+    ]
+    baked = compute_gigpo_details(baked_trajs, terminal_reward_in_step_rewards=True)
+    assert baked["discounted_returns"][0][-1] == pytest.approx(1.0)

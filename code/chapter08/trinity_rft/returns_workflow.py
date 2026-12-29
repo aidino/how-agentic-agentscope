@@ -113,10 +113,13 @@ class ReturnsGiGPOWorkflow(_BaseWorkflow):
         )
 
     def run(self) -> list[Any]:
-        """Chạy `self.repeat_times` quỹ đạo cô lập và gắn `env_state_hash` + `step_reward`.
+        """Template tham chiếu cho GPU cluster (không gọi LLM thật trong chế độ CPU cục bộ).
 
-        Lưu ý: Khi chạy trên GPU cluster với `trinity-rft==0.6.0`, thay phần `env` loop này
-        bằng vòng lặp gọi `self.model.chat(messages, **rollout_args)` và
+        Chạy `self.repeat_times` quỹ đạo cô lập và gắn `env_state_hash` + `step_reward`.
+        Trên máy CPU cục bộ không có `trinity-rft` / vLLM, vòng lặp này chỉ khởi tạo môi trường
+        rỗng để kiểm chứng hợp đồng dữ liệu bước mà không phát sinh gọi LLM. Khi triển khai thật
+        trên GPU cluster với `trinity-rft==0.6.0`, thay phần `env` loop này bằng vòng lặp gọi
+        `self.model.chat(messages, **rollout_args)` và
         `self.process_messages_to_experience(messages, reward, info=...)` để giữ `tokens`,
         `action_mask`, và `logprobs` phục vụ bước Trainer tính PPO ratio.
         """

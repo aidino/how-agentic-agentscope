@@ -24,6 +24,7 @@ from chapter08.envs.returns_env import (
     DEFAULT_ORDER_ID,
     ReturnsEnv,
     RevisionMode,
+    build_returns_permission_context,
     build_returns_tools,
 )
 
@@ -154,9 +155,7 @@ async def collect_returns_group(
             env_path=env_path,
         )
         state = AgentState(
-            permission_context=build_scoped_permission_context(
-                ["prepare_return", "confirm_return", "issue_refund", "exchange_item", "finish"]
-            ),
+            permission_context=build_returns_permission_context(),
         )
         agent = Agent(
             name=f"ReturnsRollout-{run_idx + 1}",

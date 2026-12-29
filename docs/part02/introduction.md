@@ -35,6 +35,8 @@ flowchart TB
 | **[Ch 9: Embodied Agent](chapter09.md)** | Vòng lặp đóng trong môi trường vật lý có nhiễu đòi hỏi can thiệp và chốt an toàn gì? | `Agent` + `SOP` + `SteeringMiddleware` + `PermissionEngine` + MCP + `RealtimeAgent` | *Tiệm Ăn Robot 2D (Tabletop Kitchen Sim)* bằng Python thuần |
 | **[Ch 10: Agent Infra](chapter10.md)** | Đưa Agent ra production cần cô lập sandbox, bền vững checkpoint, đồng thời và quản trị ngân sách ra sao? | `BubblewrapWorkspace` (`/usr/bin/bwrap`), `storage-sql` (`AgentState`), `TaskCreate`/`TaskUpdate`, FastAPI `create_app` | *Agent Workbench* chạy thật trên Linux không cần Docker |
 
+> **Phân biệt module chạy thật cục bộ vs tham chiếu kiến trúc/stub:** Các bài lab ở cột ngoài cùng bên phải chạy trực tiếp trên máy cá nhân (CPU/Linux + API DeepSeek). Một số thành phần nâng cao được trình bày ở mức **kiến trúc tham chiếu, stub hoặc cấu hình kiểm chứng schema** thay vì chạy full production cục bộ: `GoalPipeline`, `A2AAgent`, `AgentTeams` (Ch 6), luồng audio đầy đủ của `RealtimeAgent` (Ch 9), và vòng lặp huấn luyện GPU của **`Trinity-RFT`** / **`TuFT`** (Ch 5, Ch 8 — máy 8 GB VRAM chỉ chạy env CPU, validator YAML và kiểm thử advantage).
+
 ---
 
 ## Cách học hiệu quả ở Phần 2

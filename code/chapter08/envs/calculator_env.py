@@ -3,8 +3,9 @@
 Lấy cảm hứng từ thí nghiệm 8-1 (*Calculator Tool Use & GRPO*) của `how-agentic`:
 - Model nhận bài toán nhiều bước + tool `calculate(expression)` + tool `submit_answer(answer)`.
 - Đáp án tham chiếu CHỈ lưu trong môi trường để `grade()` chấm độc lập, không đưa vào context.
-- Thưởng xác định (Verifiable Reward): `1.0` nếu đáp án nằm trong sai số tương đối `rel_tol`
-  (mặc định 1%) VÀ model đã thực sự gọi `calculate` ít nhất `min_tool_calls` lần; ngược lại `0.0`.
+- Thưởng xác định (Verifiable Reward): `1.0` nếu đáp án nằm trong sai số `rel_tol=1e-4`
+  (`abs_tol=1.0` cho làm tròn VND), model đã gọi `calculate` ít nhất `min_tool_calls` lần,
+  VÀ đúng định dạng `### ANSWER: <số> ###` (khi `require_format=True`); ngược lại `0.0`.
 """
 
 from __future__ import annotations
@@ -27,7 +28,10 @@ from agentscope.permission import (
 from agentscope.tool import FunctionTool, ToolBase, ToolChunk
 
 _ANSWER_TAG_RE = re.compile(r"###\s*ANSWER\s*:\s*([^#\n]+?)\s*###", re.IGNORECASE)
-_NUMBER_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_VI_THOUSANDS_RE = re.compile(r"^[-+]?[1-9]\d{0,2}(?:\.\d{3})+$")
+_NUMBER_RE = re.compile(
+    r"[-+]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|[1-9]\d{0,2}(?:\.\d{3})+(?!\d|\.\d)|\d+(?:\.\d+)?)"
+)
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -123,12 +127,19 @@ def extract_numeric_answer(text: str) -> tuple[float | None, bool]:
         .replace("vnd", "")
         .replace("đ", "")
         .replace("Đ", "")
-        .replace(" ", "")
     )
-    num_match = _NUMBER_RE.search(cleaned)
-    if not num_match:
+    if format_ok:
+        cleaned = cleaned.replace(" ", "")
+
+    matches = _NUMBER_RE.findall(cleaned)
+    if not matches:
         return None, format_ok
-    num_str = num_match.group(0).replace(",", "")
+    # Khi không có thẻ chuẩn, lấy số cuối cùng (tránh dính số đếm đầu câu như "3 quyển sách...").
+    raw_num = matches[0] if format_ok else matches[-1]
+    if _VI_THOUSANDS_RE.fullmatch(raw_num):
+        num_str = raw_num.replace(".", "")
+    else:
+        num_str = raw_num.replace(",", "")
     try:
         return float(num_str), format_ok
     except ValueError:
@@ -173,9 +184,10 @@ class CalculatorEnv:
         reference: float,
         *,
         task_id: str = "custom",
-        rel_tol: float = 0.01,
-        abs_tol: float = 1e-6,
+        rel_tol: float = 1e-4,
+        abs_tol: float = 1.0,
         min_tool_calls: int = 1,
+        require_format: bool = True,
     ) -> None:
         self.task_id = task_id
         self.question = question
@@ -183,6 +195,7 @@ class CalculatorEnv:
         self.rel_tol = rel_tol
         self.abs_tol = abs_tol
         self.min_tool_calls = min_tool_calls
+        self.require_format = require_format
 
         self.tool_calls: int = 0
         self.history: list[dict[str, Any]] = []
@@ -255,11 +268,18 @@ class CalculatorEnv:
         )
         return payload
 
-    def grade(self, fallback_text: str = "") -> dict[str, Any]:
-        """Chấm Verifiable Reward độc lập dựa trên đáp án tham chiếu và số tool call."""
+    def grade(
+        self,
+        fallback_text: str = "",
+        *,
+        require_format: bool | None = None,
+    ) -> dict[str, Any]:
+        """Chấm Verifiable Reward độc lập dựa trên đáp án tham chiếu, tool call và định dạng."""
         source_text = self.submitted_raw if self.submitted_raw is not None else fallback_text
         extracted, format_ok = extract_numeric_answer(source_text)
         used_calculator = self.tool_calls >= self.min_tool_calls
+        enforce_format = self.require_format if require_format is None else require_format
+        format_passed = format_ok if enforce_format else True
 
         correct_value = False
         if extracted is not None:
@@ -270,13 +290,14 @@ class CalculatorEnv:
                     extracted, self._reference, rel_tol=self.rel_tol, abs_tol=self.abs_tol
                 )
 
-        reward = 1.0 if (correct_value and used_calculator) else 0.0
+        reward = 1.0 if (correct_value and used_calculator and format_passed) else 0.0
         return {
             "task_id": self.task_id,
             "reward": reward,
             "correct_value": correct_value,
             "used_calculator": used_calculator,
             "format_ok": format_ok,
+            "require_format": enforce_format,
             "tool_calls": self.tool_calls,
             "extracted_answer": extracted,
             "reference": self._reference,

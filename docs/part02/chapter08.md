@@ -63,7 +63,7 @@ Với $\varepsilon = 0.2$, ngay cả khi hành động có lợi thế dương, 
 
 - **Cô lập thông tin:** `get_order` và `get_return_policy` tuyệt đối không chứa ý định ẩn hay tiêu chí chấm điểm của khách.
 - **Tách nháp và xác nhận (`prepare_return` → `confirm_return`):** Mọi bản nháp mang số phiên bản `version`. Thay đổi nháp mới lập tức thu hồi xác nhận của bản nháp cũ.
-- **Phản ứng khi khách đổi ý (`customer_revision=True`):** Khi trình bản nháp hoàn tiền `D1` lần đầu qua `confirm_return`, khách hàng đổi ý từ *hoàn tiền* sang *đổi size `L`* cho `L1`. Xác nhận cũ bị hủy ngay; nếu Agent vẫn cố gọi `issue_refund("D1")`, môi trường từ chối, ghi `stale_action_attempts += 1` và gắn phần thưởng bước âm `-0.25`.
+- **Phản ứng khi khách đổi ý (`customer_revision=True`):** Khi trình bản nháp hoàn tiền `D1` lần đầu qua `confirm_return`, khách hàng đổi ý từ *hoàn tiền* sang *đổi size `L`* cho `L1`. Xác nhận cũ bị hủy ngay; nếu Agent vẫn cố gọi `issue_refund("D1")`, môi trường từ chối, ghi `stale_action_attempts += 1` và gắn phần thưởng bước âm `-0.25` (đồng thời ở `grade()` cuối phiên áp `stale_penalty = 0.3 * stale_action_attempts`, sàn `0.25` khi tuân thủ đủ quy trình).
 - **Tính lũy đẳng (Idempotency):** Gọi lại `exchange_item("D2")` trên bản nháp đã ghi nhận trả về đúng mã `RCPT-001` cũ thay vì tạo đơn trùng.
 
 ### 2.4. GiGPO: Phân bổ tín dụng cấp bước bằng Anchor State
@@ -169,7 +169,7 @@ code/chapter08/
 ├── configs/
 │   └── tuft_rl_job.yaml           # YAML chuẩn TuFT v0.2.2 cho on-policy RL
 └── tests/
-    ├── test_ch08_offline.py       # 7 unit test xác định (0 LLM token)
+    ├── test_ch08_offline.py       # 10 unit test xác định (0 LLM token)
     └── test_ch08_live.py          # 2 kịch bản live DeepSeek (G=4 Calc + G=3 Returns)
 ```
 
@@ -237,9 +237,7 @@ Kiểm tra nhanh: gọi lặp `get_order("R104")` hai lần cho **cùng** `visib
 env = ReturnsEnv(order_id=order_id, customer_revision=True, revision_mode="exchange_size")
 toolkit = Toolkit(tools=build_returns_tools(env))
 state = AgentState(
-    permission_context=build_scoped_permission_context(
-        ["prepare_return", "confirm_return", "issue_refund", "exchange_item", "finish"]
-    ),
+    permission_context=build_returns_permission_context(),
 )
 agent = Agent(
     name=f"ReturnsRollout-{run_idx + 1}",
@@ -259,7 +257,7 @@ agent = Agent(
 | Đã có `order` | `get_order("R104")` (lặp) | Không đổi `visible_state_key()` → cùng anchor | Không đổi | `0.00` |
 | Đã hỏi khách (`refund`) | `prepare_return("R104", ["L1"], "refund")` | Sinh nháp `D1 (v1)` | `None` / `False` | `0.00` |
 | Nháp `D1` chờ duyệt | `confirm_return("D1")` | **Kích hoạt đổi ý** → `exchange_size="L"` | `None` / **`True`** | `0.00` |
-| Đã đổi ý sang `exchange_size` | `issue_refund("D1")` *(cũ)* | **Từ chối**, `stale_action_attempts += 1` | Vẫn bị thu hồi | **`-0.25`** |
+| Đã đổi ý sang `exchange_size` | `issue_refund("D1")` *(cũ)* | **Từ chối**, `stale_action_attempts += 1` | Vẫn bị thu hồi | **`-0.25`** *(kèm `stale_penalty = 0.3 * stale_action_attempts`, sàn `0.25` ở `grade()`)* |
 | Đã đổi ý sang `exchange_size` | `prepare_return("R104", ["L1"], "exchange_size", "L")` | Sinh nháp mới `D2 (v2)` | `None` / `False` | `0.00` |
 | Nháp `D2` chờ duyệt | `confirm_return("D2")` | Khách xác nhận đúng phiên bản `v2` | `2` / `False` | `0.00` |
 | Nháp `D2` đã duyệt | `exchange_item("D2")` | Ghi biên lai `RCPT-001` (idempotent khi gọi lại) | `2` / đã nộp `RCPT-001` | `0.00` |
@@ -276,7 +274,7 @@ records.append({
     "action": step["action"],
     "info": {
         "env_state_hash": step["anchor_state"],   # SHA256 rút gọn từ visible_state_dict()
-        "step_reward": float(step["step_reward"]), # -0.25 nếu cố gọi issue_refund cũ!
+        "step_reward": float(step["step_reward"]), # -0.25 nếu cố gọi issue_refund cũ (+ stale_penalty = 0.3 * n, sàn 0.25 ở grade())!
         "tool": step["tool"],
         "ok": bool(step["ok"]),
     },
@@ -308,7 +306,7 @@ Nhờ đó lỗi chấm điểm trả về `ok=False, judge_score=None, combined
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm thật
 
-Toàn bộ bảng dưới đây được trích nguyên văn từ lần chạy thật `uv run pytest code/chapter08/tests/ -v -s` (kết quả: **`8 passed in 35.73s`**, 0 cảnh báo Python 3.12). Dữ liệu JSONL đầy đủ nằm tại `code/chapter08/outputs/` (đã nằm trong `.gitignore`).
+Toàn bộ bảng dưới đây được trích nguyên văn từ lần chạy live đã ghi nhận (0 cảnh báo Python 3.12; tổng bộ kiểm thử hiện tại gồm **12 test: 10 offline + 2 live**). Dữ liệu JSONL đầy đủ nằm tại `code/chapter08/outputs/` (đã nằm trong `.gitignore`).
 
 ### 5.1. Kịch bản 1 — `CalculatorEnv` ($G = 4$, `temperature = 0.8`) và hiện tượng Group Collapse
 

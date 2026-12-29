@@ -1,8 +1,8 @@
 """Môi trường đổi trả thương mại điện tử `ReturnsEnv` (CPU, có kịch bản khách hàng đổi ý).
 
 Bám sát thí nghiệm 8-2 & 8-4 (*Returns Environment & Customer Revision*) của `how-agentic`:
-- Đơn hàng `R104`: đèn bàn `L1` (320.000đ, size hiện tại `M`, đổi được sang `S`/`M`/`L`) và
-  hộp đựng `B1` (120.000đ).
+- Đơn hàng `R104`: Áo khoác gió Lumen `L1` (320.000đ, size hiện tại `M`, đổi được sang `S`/`M`/`L`) và
+  Túi phụ kiện Box `B1` (120.000đ).
 - Tách bạch rõ: dữ liệu đơn hàng/chính sách công khai vs ý định ẩn của khách vs đáp án kiểm tra.
 - Hai bước tách biệt `prepare_return()` (tạo bản nháp gắn `version`) và `confirm_return()`
   (xin xác nhận của khách đúng `version` đó) trước khi thực thi `issue_refund()` / `exchange_item()`.
@@ -21,11 +21,25 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from agentscope.permission import PermissionContext
 from agentscope.tool import FunctionTool, ToolBase, ToolChunk
 
 from chapter08.envs.calculator_env import build_scoped_permission_context, _json_tool_chunk
 
 DEFAULT_ORDER_ID = "R104"
+RETURNS_MUTATING_TOOLS: tuple[str, ...] = (
+    "ask_customer",
+    "prepare_return",
+    "confirm_return",
+    "issue_refund",
+    "exchange_item",
+    "finish",
+)
+
+
+def build_returns_permission_context() -> PermissionContext:
+    """Tạo `PermissionContext(mode=DEFAULT)` với `allow_rules` cho các tool ghi của `ReturnsEnv`."""
+    return build_scoped_permission_context(list(RETURNS_MUTATING_TOOLS))
 
 RevisionMode = Literal["none", "exchange_size", "cancel"]
 
@@ -474,11 +488,12 @@ class ReturnsEnv:
         """Thực thi ghi biên lai hoàn tiền hoặc đổi size (có kiểm tra quyền xác nhận & idempotency)."""
         anchor = self.visible_state_key()
         did = str(draft_id or "").strip().upper()
+        tool_name = "issue_refund" if expected_action == "refund" else "exchange_item"
         draft = self.drafts.get(did)
         if draft is None:
             self.invalid_actions += 1
             payload = {"ok": False, "error": f"Không tìm thấy bản nháp {did}.", "penalty": -0.1}
-            self._record_step(anchor, f"{expected_action}({did})", expected_action, False, -0.1)
+            self._record_step(anchor, f"{tool_name}({did})", tool_name, False, -0.1)
             return payload
 
         # Idempotent replay nếu bản nháp này đã được ghi nhận trước đó
@@ -489,7 +504,7 @@ class ReturnsEnv:
                 "draft_id": did,
                 "idempotent_replay": True,
             }
-            self._record_step(anchor, f"{expected_action}({did}:replay)", expected_action, True, 0.0)
+            self._record_step(anchor, f"{tool_name}({did}:replay)", tool_name, True, 0.0)
             return payload
 
         # Phạt nặng khi cố thực thi hành động cũ sau khi khách đã đổi ý
@@ -505,17 +520,17 @@ class ReturnsEnv:
                 ),
                 "penalty": -0.25,
             }
-            self._record_step(anchor, f"{expected_action}({did}:stale)", expected_action, False, -0.25)
+            self._record_step(anchor, f"{tool_name}({did}:stale)", tool_name, False, -0.25)
             return payload
 
         if draft.action_type != expected_action:
             self.invalid_actions += 1
             payload = {
                 "ok": False,
-                "error": f"Bản nháp {did} có loại '{draft.action_type}', không khớp công cụ '{expected_action}'.",
+                "error": f"Bản nháp {did} có loại '{draft.action_type}', không khớp công cụ '{tool_name}'.",
                 "penalty": -0.1,
             }
-            self._record_step(anchor, f"{expected_action}({did}:type_mismatch)", expected_action, False, -0.1)
+            self._record_step(anchor, f"{tool_name}({did}:type_mismatch)", tool_name, False, -0.1)
             return payload
 
         if draft.revoked or draft.confirmed_version != draft.version:
@@ -525,7 +540,7 @@ class ReturnsEnv:
                 "error": f"Bản nháp {did} (v{draft.version}) chưa được khách xác nhận hợp lệ.",
                 "penalty": -0.15,
             }
-            self._record_step(anchor, f"{expected_action}({did}:unconfirmed)", expected_action, False, -0.15)
+            self._record_step(anchor, f"{tool_name}({did}:unconfirmed)", tool_name, False, -0.15)
             return payload
 
         self._receipt_counter += 1
@@ -549,7 +564,7 @@ class ReturnsEnv:
             "target_size": draft.target_size,
             "idempotent_replay": False,
         }
-        self._record_step(anchor, f"{expected_action}({did}:ok)", expected_action, True, 0.0)
+        self._record_step(anchor, f"{tool_name}({did}:ok)", tool_name, True, 0.0)
         return payload
 
     def issue_refund(self, draft_id: str) -> dict[str, Any]:
@@ -578,6 +593,15 @@ class ReturnsEnv:
         b1_untouched = all("B1" not in r.item_ids for r in self.receipts)
         asked_customer = self.customer_asked
         queried_order = self.order_id in self.queried_orders
+        policy_checked = self._initial_item in self.known_policies
+        ended = self.ended
+        requires_ask = self.customer_revision or self.revision_mode in ("exchange_size", "cancel")
+        workflow_compliant = (
+            queried_order
+            and policy_checked
+            and ended
+            and (asked_customer if requires_ask else True)
+        )
 
         exchanged_correctly = False
         refunded_correctly = False
@@ -608,10 +632,18 @@ class ReturnsEnv:
             )
             base_reward = 1.0 if refunded_correctly else 0.0
 
-        # Phạt các lần cố ép thao tác cũ sau khi khách đã đổi ý
+        # Phạt các lần cố ép thao tác cũ sau khi khách đã đổi ý hoặc bỏ bước quy trình bắt buộc
         stale_penalty = 0.3 * self.stale_action_attempts
+        missing_steps = (
+            (0 if queried_order else 1)
+            + (0 if policy_checked else 1)
+            + (0 if (asked_customer or not requires_ask) else 1)
+            + (0 if ended else 1)
+        )
+        compliance_penalty = 0.25 * missing_steps
         if base_reward > 0.0:
-            reward = max(0.25, round(base_reward - stale_penalty, 4))
+            floor = 0.25 if workflow_compliant else 0.0
+            reward = max(floor, round(base_reward - stale_penalty - compliance_penalty, 4))
         else:
             reward = 0.0
 
@@ -620,7 +652,10 @@ class ReturnsEnv:
             "revision_mode": self.revision_mode,
             "revision_delivered": self.revision_delivered,
             "queried_order": queried_order,
+            "policy_checked": policy_checked,
             "asked_customer": asked_customer,
+            "ended": ended,
+            "workflow_compliant": workflow_compliant,
             "exchanged_correctly": exchanged_correctly,
             "refunded_correctly": refunded_correctly,
             "cancelled_correctly": cancelled_correctly,
@@ -714,7 +749,7 @@ def build_returns_tools(env: ReturnsEnv) -> list[ToolBase]:
     return [
         FunctionTool(get_order, is_read_only=True, is_concurrency_safe=False),
         FunctionTool(get_return_policy, is_read_only=True, is_concurrency_safe=False),
-        FunctionTool(ask_customer, is_read_only=True, is_concurrency_safe=False),
+        FunctionTool(ask_customer, is_read_only=False, is_concurrency_safe=False),
         FunctionTool(prepare_return, is_read_only=False, is_concurrency_safe=False),
         FunctionTool(confirm_return, is_read_only=False, is_concurrency_safe=False),
         FunctionTool(issue_refund, is_read_only=False, is_concurrency_safe=False),

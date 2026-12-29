@@ -8,7 +8,7 @@ Mã nguồn thực hành cho [Chương 8: Agentic RL](../../docs/part02/chapter0
 code/chapter08/
 ├── envs/
 │   ├── __init__.py
-│   ├── calculator_env.py          # CalculatorEnv (AST an toàn, verifiable exact/1%-rel reward, tool permissions)
+│   ├── calculator_env.py          # CalculatorEnv (AST an toàn, rel_tol=1e-4, abs_tol=1.0, require_format=True, tool permissions)
 │   └── returns_env.py             # ReturnsEnv (R104, draft versioning, customer_revision, anchor state key)
 ├── rl/
 │   ├── __init__.py
@@ -23,7 +23,7 @@ code/chapter08/
 ├── configs/
 │   └── tuft_rl_job.yaml           # Cấu hình máy chủ TuFT v0.2.2 (capabilities: [training, sampling])
 └── tests/
-    ├── test_ch08_offline.py       # 7 test xác định offline (0 LLM token)
+    ├── test_ch08_offline.py       # 10 test xác định offline (0 LLM token)
     └── test_ch08_live.py          # 2 kịch bản live DeepSeek (G=4 Calculator + G=3 Returns customer revision)
 ```
 
@@ -55,7 +55,7 @@ uv run python -c "from pathlib import Path; from chapter08.trinity_rft.validate_
 
 ## Ghi chú tương thích & an toàn
 
-- **Quyền công cụ trung thực:** `submit_answer`, `prepare_return`, `confirm_return`, `issue_refund`, `exchange_item`, và `finish` đều đặt `is_read_only=False` và chạy dưới `PermissionContext(mode=PermissionMode.DEFAULT, allow_rules={...})`.
+- **Quyền công cụ trung thực:** `submit_answer`, `ask_customer`, `prepare_return`, `confirm_return`, `issue_refund`, `exchange_item`, và `finish` đều đặt `is_read_only=False` và chạy dưới `PermissionContext(mode=PermissionMode.DEFAULT, allow_rules={...})` (qua `build_returns_permission_context()` cho `ReturnsEnv`).
 - **AST calculator an toàn:** `CalculatorEnv.calculate()` chỉ phân tích cú pháp số học qua `ast.parse(..., mode="eval")`, chặn tuyệt đối `import`, truy cập thuộc tính hay `eval()` trần.
 - **OpenJudge an toàn trên Python 3.12:** Không import `openjudge.graders.text.similarity` (tránh `jieba` `SyntaxWarning`); luôn đóng `judge_model.client` trong `finally`; mọi lỗi `GraderError` / `"Evaluation error:"` báo tường minh `ok=False, judge_score=None, error=...`.
 - **Triển khai GPU cluster:** Xem hướng dẫn đầy đủ chạy `trinity run --config code/chapter08/trinity_rft/config_returns_gigpo.yaml` và `tuft launch --config code/chapter08/configs/tuft_rl_job.yaml` trong [Chương 8](../../docs/part02/chapter08.md).
