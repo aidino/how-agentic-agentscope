@@ -42,8 +42,8 @@ Mục 6.1–6.4 của `how-agentic` nhấn mạnh: *cùng là mời thêm một 
 | Bản gốc `how-agentic` (`code/chapter06/`) | Nguyên lý cốt lõi được giữ nguyên | Bản thích nghi *Tech Editorial & Code Studio* |
 | --- | --- | --- |
 | `6-1_storyboard_collaboration` (viết 2 nửa phân cảnh + review nối cảnh) | Phân công vai trò, giao thức hợp đồng chung, review độc lập | `TeamPipeline` (`Researcher` → `EngineerWriter` → `Reviewer`) + `lab6_1_team_delegation.py` |
-| `6-2_specialist_handoff` (chuyên gia âm thanh tiếp quản câu hỏi sau) | Đổi `active_member` + gói bàn giao gọn thay vì gửi nguyên chat log | `HandoffSession` + `HandoffPackage` trong `lab6_1_team_delegation.py` |
-| `6-3_team_negotiation` (đàm phán ràng buộc thời lượng 16 s & tiếng chuông) | Trao đổi ràng buộc tường minh, không vượt trần ngân sách | Vòng lặp `EditorInChief` ↔ `Reviewer` ↔ `EngineerWriter` và OpenJudge Critic |
+| `6-2_specialist_handoff` (thành viên dựng phim tiếp quản câu hỏi sau) | Đổi `active_member` + gói bàn giao gọn thay vì gửi nguyên chat log | `HandoffSession` + `HandoffPackage` trong `lab6_1_team_delegation.py` |
+| `6-3_team_negotiation` (đàm phán âm thanh và ràng buộc thời lượng 16 s & tiếng chuông) | Trao đổi ràng buộc tường minh, không vượt trần ngân sách | Vòng lặp `EditorInChief` ↔ `Reviewer` ↔ `EngineerWriter` và OpenJudge Critic |
 | `6-4_information_distribution` (lịch 6 người, 3 điều kiện thông tin) | Cô lập ngữ cảnh + phân rã *The Collaboration Tax* | `lab6_2_subagent_isolation.py` (so sánh `MonolithicStuffed` vs `IsolatedWriter` + `compute_collaboration_tax()`) |
 | `6-5_reconciliation` (sửa đơn hàng đa module, local pass ≠ global pass) | Đối chiếu chéo giao diện, chạy kiểm thử đầu cuối, gắn hash phiên bản | `studio/reconciler.py` + `lab6_4_reconciliation.py` (AST doc↔code + SHA-256 + subprocess) |
 
@@ -141,7 +141,7 @@ sequenceDiagram
 
 ### 3.2. Mổ xẻ `SOPEngine`, `SOPStep` & `GoalPipeline`
 
-Khi bài toán cần **cổng kiểm soát cứng** hơn là để Leader tự quyết bằng prompt, `agentscope.sop` cung cấp máy trạng thái gọn nhẹ (~180 dòng trong `_engine.py` + `_state.py`):
+Khi bài toán cần **cổng kiểm soát cứng** hơn là để Leader tự quyết bằng prompt, `agentscope.sop` cung cấp máy trạng thái gọn nhẹ (~329 dòng trong `_engine.py` + `_state.py`):
 
 ```mermaid
 stateDiagram-v2
@@ -224,7 +224,7 @@ code/chapter06/
 │   ├── lab6_3_sop_milestones.py           # Milestone gate chặn/thử lại trong SOPEngine
 │   └── lab6_4_reconciliation.py           # Bắt lệch limit_calls vs rate_limit + đổi SHA-256
 └── tests/
-    ├── test_ch06_offline.py               # 11 test offline (0 token)
+    ├── test_ch06_offline.py               # 14 test offline (0 token)
     └── test_ch06_live.py                  # 3 kịch bản live DeepSeek + OpenJudge
 ```
 
@@ -232,7 +232,7 @@ code/chapter06/
 
 - Mọi workspace đầu ra mặc định đặt dưới `code/chapter06/outputs/` (đã có trong `.gitignore` bằng dòng `code/**/outputs/`), tuyệt đối **không** ghi vào `code/chapter06/data/`.
 - `resolve_within_workspace()` chặn mọi đường dẫn tuyệt đối hoặc `../` thoát khỏi workspace.
-- Mọi agent có quyền ghi hoặc thực thi mã đều chạy ở `PermissionMode.DEFAULT` kèm `allow_rules` tường minh (`PermissionBehavior.ALLOW`), đảm bảo chạy headless không bị treo chờ xác nhận (`ASK`): `EngineerWriter` được cấp `write_workspace_file`, còn `EditorInChief` và `Reviewer` (không có tool ghi tệp) được cấp `run_reconcile_check` — công cụ này được đánh dấu **`is_read_only=False`** vì `reconcile_artifacts(..., run_code_check=True)` gọi `subprocess.run([sys.executable, ...])` trên mã Python do LLM sinh (ở studio học tập bước này chạy cục bộ chưa sandbox; sang Chương 10 sẽ cô lập bằng `BubblewrapWorkspace`). Riêng `Researcher` chỉ dùng các tool **chỉ đọc**.
+- Mọi agent có quyền ghi hoặc thực thi mã đều chạy ở `PermissionMode.DEFAULT` kèm `allow_rules` tường minh (`PermissionBehavior.ALLOW`), đảm bảo chạy headless không bị treo chờ xác nhận (`ASK`): `EngineerWriter` được cấp `write_workspace_file`, còn `EditorInChief` và `Reviewer` (không có tool ghi tệp) được cấp `run_reconcile_check` — công cụ này được đánh dấu **`is_read_only=False`** vì `reconcile_artifacts(..., run_code_check=True)` gọi `subprocess.run([sys.executable, "-I", ...])` trên mã Python do LLM sinh (đã lọc sạch `env` để chặn rò rỉ `DEEPSEEK_API_KEY` và đặt `RLIMIT_CPU`/`RLIMIT_AS` trên Linux; sandbox filesystem/mạng đầy đủ bằng `BubblewrapWorkspace` sẽ triển khai ở Chương 10). Riêng `Researcher` chỉ dùng các tool **chỉ đọc**.
 
 ### 4.2. Mổ xẻ 4 mảnh ghép mã nguồn trọng yếu
 
@@ -310,7 +310,7 @@ class HandoffSession:
 ### 4.3. Lệnh chạy kiểm thử & từng bài lab
 
 ```bash
-# 1. Chạy 11 bài kiểm thử offline (0 LLM token)
+# 1. Chạy 14 bài kiểm thử offline (0 LLM token)
 uv run pytest code/chapter06/tests/test_ch06_offline.py -v
 
 # 2. Chạy trọn bộ offline + 3 kịch bản live DeepSeek & OpenJudge
@@ -332,7 +332,7 @@ uv run python -m chapter06.labs.lab6_4_reconciliation
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm thật
 
-Toàn bộ số liệu dưới đây được ghi nhận trực tiếp từ lần chạy cuối cùng **`uv run pytest code/chapter06/tests/ -v -s`** (**11 passed in 55.93s**, 0 warning) trên mã nguồn hiện tại với `deepseek-chat` và `py-openjudge==0.2.5`.
+Toàn bộ số liệu live dưới đây được ghi nhận từ lần chạy live **`uv run pytest code/chapter06/tests/ -v -s`** (**11 passed in 55.93s**, 0 warning trên phiên bản trước đó gồm 8 offline + 3 live) với `deepseek-chat` và `py-openjudge==0.2.5`. Bộ kiểm thử hiện tại gồm **17 test** (**14 offline + 3 live**).
 
 ### 5.1. Kịch bản 1 — `TeamPipeline` trọn vòng từ brief đến `Reconciliation: PASS`
 
@@ -347,6 +347,8 @@ Toàn bộ số liệu dưới đây được ghi nhận trực tiếp từ lầ
 | Tổng thời gian (`elapsed_ms`) | **37,067.2 ms** (~37.1 s) |
 | Tổng số sự kiện stream (`events_count`) | **10,848** |
 | Kiểm tra đồng bộ `reconcile_artifacts` | **PASS** · `article.md` (`sha256:33713d4973c1`) · `rate_limiter.py` (`sha256:dd5c22074859`) · `code_symbols`: `AsyncTokenBucketRateLimiter, acquire, try_acquire` · `missing_in_code`: không có · `runtime_ok`: `True` |
+
+> **Cảnh báo race condition khi gọi song song `TeamAssign`:** Trong dòng `tool_calls` ở bảng trên, `TeamAssign` ×3 được Leader phát ra trong **cùng một lượt**. Bên trong `TeamPipeline`, nhiều lệnh `TeamAssign` trỏ tới các `member` khác nhau trong cùng lượt sẽ chạy **song song (concurrently)** — điều này có thể gây lỗi **read-before-write** nếu `Reviewer` bắt đầu kiểm tra trước khi `EngineerWriter` ghi xong `rate_limiter.py` / `article.md`. Để ép thứ tự giai đoạn chặt chẽ, hãy yêu cầu Leader giao việc tuần tự qua từng turn (mỗi turn một bước phụ thuộc) hoặc dùng **`SOPEngine`**.
 
 Output thực thi của `rate_limiter.py` do đội agent tự sinh:
 

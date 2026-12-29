@@ -5,11 +5,20 @@ from __future__ import annotations
 import ast
 import builtins
 import hashlib
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows fallback
+    resource = None  # type: ignore[assignment]
+
+_MAX_SUBPROCESS_CPU_SEC = 5
+_MAX_SUBPROCESS_MEMORY_BYTES = 512 * 1024 * 1024
 
 _BUILTIN_NAMES = frozenset(dir(builtins))
 _STDLIB_OWNERS = frozenset(
@@ -28,6 +37,11 @@ _STDLIB_OWNERS = frozenset(
         "functools",
         "itertools",
         "dataclasses",
+        "datetime",
+        "decimal",
+        "hashlib",
+        "threading",
+        "contextlib",
     }
 )
 _STDLIB_CALL_NAMES = frozenset(
@@ -44,6 +58,46 @@ _PROSE_SYMBOL_RE = re.compile(
 def _sha256_file(path: Path) -> str:
     """Tính mã băm SHA-256 nội dung tệp để gắn báo cáo kiểm tra với đúng phiên bản."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _build_sanitized_env(work_dir: Path) -> dict[str, str]:
+    """Tạo env tối thiểu cho subprocess chạy code chưa tin cậy, tránh rò rỉ API key."""
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(work_dir),
+        "TMPDIR": str(work_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+
+
+def _limit_subprocess_resources() -> None:
+    """Giới hạn CPU và bộ nhớ ảo trên Linux/POSIX trước khi thực thi mã do LLM sinh."""
+    if resource is None:
+        return
+    for limit_kind, target in (
+        (resource.RLIMIT_CPU, _MAX_SUBPROCESS_CPU_SEC),
+        (resource.RLIMIT_AS, _MAX_SUBPROCESS_MEMORY_BYTES),
+    ):
+        try:
+            _, hard = resource.getrlimit(limit_kind)
+            bounded = target if hard == resource.RLIM_INFINITY else min(target, hard)
+            resource.setrlimit(limit_kind, (bounded, bounded))
+        except (ValueError, OSError):
+            continue
+
+
+def _resolve_called_class(
+    call_node: ast.Call,
+    code_class_methods: dict[str, set[str]],
+) -> str | None:
+    """Xác định tên lớp đích của một lời gọi khởi tạo nếu nằm trong `code_class_methods`."""
+    callee = call_node.func
+    if isinstance(callee, ast.Name) and callee.id in code_class_methods:
+        return callee.id
+    if isinstance(callee, ast.Attribute) and callee.attr in code_class_methods:
+        return callee.attr
+    return None
 
 
 def _extract_code_symbols(
@@ -119,16 +173,21 @@ def _collect_snippet_references(
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-            callee = node.value.func
-            cls_name: str | None = None
-            if isinstance(callee, ast.Name) and callee.id in code_class_methods:
-                cls_name = callee.id
-            elif isinstance(callee, ast.Attribute) and callee.attr in code_class_methods:
-                cls_name = callee.attr
+            cls_name = _resolve_called_class(node.value, code_class_methods)
             if cls_name:
                 for target in node.targets:
                     if isinstance(target, ast.Name):
                         instance_to_class[target.id] = cls_name
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.value, ast.Call):
+            cls_name = _resolve_called_class(node.value, code_class_methods)
+            if cls_name and isinstance(node.target, ast.Name):
+                instance_to_class[node.target.id] = cls_name
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if isinstance(item.context_expr, ast.Call) and isinstance(item.optional_vars, ast.Name):
+                    cls_name = _resolve_called_class(item.context_expr, code_class_methods)
+                    if cls_name:
+                        instance_to_class[item.optional_vars.id] = cls_name
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -265,10 +324,14 @@ def reconcile_artifacts(
     runtime_ok: bool | None = None
     runtime_output = ""
     if run_code_check and not syntax_errors:
+        resolved_code = code_path.resolve()
+        resolved_dir = resolved_code.parent
         try:
             proc = subprocess.run(
-                [sys.executable, str(code_path.resolve())],
-                cwd=str(code_path.parent.resolve()),
+                [sys.executable, "-I", str(resolved_code)],
+                cwd=str(resolved_dir),
+                env=_build_sanitized_env(resolved_dir),
+                preexec_fn=_limit_subprocess_resources if resource is not None else None,
                 capture_output=True,
                 text=True,
                 timeout=timeout_sec,

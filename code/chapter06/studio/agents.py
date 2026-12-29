@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from agentscope.agent import Agent, ReActConfig
 from agentscope.message import TextBlock, ToolResultState
@@ -154,8 +153,9 @@ def build_workspace_tools(
                     is_last=True,
                 )
 
-        # run_reconcile_check thực thi mã Python do LLM sinh qua subprocess.run,
-        # nên bắt buộc is_read_only=False để đi qua PermissionEngine.allow_rules.
+        # run_reconcile_check thực thi mã Python do LLM sinh qua subprocess.run
+        # (env đã lọc secret, chạy với `-I` và rlimit CPU/RAM), vẫn bắt buộc
+        # is_read_only=False để đi qua PermissionEngine.allow_rules.
         tools.append(FunctionTool(run_reconcile_check, is_read_only=False))
 
     return tools

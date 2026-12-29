@@ -21,7 +21,7 @@ code/chapter06/
 │   ├── lab6_3_sop_milestones.py         # Milestone gate chặn/thử lại trong SOPEngine
 │   └── lab6_4_reconciliation.py         # Phát hiện doc ↔ code lệch & đổi SHA-256 sau sửa
 └── tests/
-    ├── test_ch06_offline.py             # 11 bài kiểm thử offline (0 LLM token)
+    ├── test_ch06_offline.py             # 14 bài kiểm thử offline (0 LLM token)
     └── test_ch06_live.py                # 3 kịch bản live DeepSeek + OpenJudge
 ```
 
@@ -32,10 +32,10 @@ code/chapter06/
 ### 1. Chạy kiểm thử
 
 ```bash
-# Chỉ chạy unit test offline (0 token, nhanh)
+# Chỉ chạy 14 unit test offline (0 token, nhanh)
 uv run pytest code/chapter06/tests/test_ch06_offline.py -v
 
-# Chạy toàn bộ offline + 3 kịch bản live DeepSeek & OpenJudge
+# Chạy toàn bộ 17 test (14 offline + 3 kịch bản live DeepSeek & OpenJudge)
 uv run pytest code/chapter06/tests/ -v -s
 ```
 

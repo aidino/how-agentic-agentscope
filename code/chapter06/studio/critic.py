@@ -98,9 +98,7 @@ async def evaluate_editorial_draft(
     from openjudge.graders.code.syntax_checker import SyntaxCheckGrader
 
     target_code_md = draft
-    if code_text.strip() and "```python" not in draft.lower():
-        target_code_md = f"{draft}\n\n```python\n{code_text}\n```"
-    elif code_text.strip():
+    if code_text.strip():
         target_code_md = f"{draft}\n\n```python\n{code_text}\n```"
 
     syntax_res = await SyntaxCheckGrader().aevaluate(response=target_code_md)
@@ -123,20 +121,40 @@ async def evaluate_editorial_draft(
     if style_score is not None and style_score < 0.9:
         feedback.append(f"CodeStyleGrader ({style_score:.2f}): {style_reason}")
 
-    # Điểm cấu trúc offline quy đổi về thang 1..5
-    offline_points = 1.0
-    if checks["has_code_example"]:
-        offline_points += 1.2
-    if checks["has_usage_example"]:
-        offline_points += 0.6
+    # Tách rõ điểm nội dung (content_score) và điểm mã nguồn (code_score) trên thang 1..5
+    # để so sánh Vòng 1 (không code) vs Vòng 2 (có code) minh bạch, công bằng.
+    content_points = 1.0
     if checks["has_edge_cases"]:
-        offline_points += 0.6
+        content_points += 2.0
     if checks["word_count"] >= 150:
-        offline_points += 0.6
+        content_points += 2.0
+    offline_content_score = round(min(5.0, max(1.0, content_points)), 2)
+
+    has_code_to_score = checks["has_code_example"] or bool(code_text.strip())
+    offline_code_vals: list[float] = []
+    if has_code_to_score:
+        for s in (syntax_score, style_score):
+            if s is not None:
+                offline_code_vals.append(1.0 + 4.0 * min(1.0, max(0.0, s)))
+    offline_code_score: float | None = (
+        round(sum(offline_code_vals) / len(offline_code_vals), 2)
+        if offline_code_vals and not (syntax_err or style_err)
+        else None
+    )
+
+    # Điểm cấu trúc offline quy đổi về thang 1..5 với trọng số KHÔNG chồng lấp:
+    # - Nội dung văn xuôi (tối đa +2.0): edge-case (+1.0), độ dài >= 150 từ (+1.0)
+    # - Mã nguồn (tối đa +2.0): SyntaxCheckGrader (+1.0), CodeStyleGrader (+1.0)
+    # Không cộng thưởng riêng `has_code_example` vì cả hai code grader đều đã trả 0 khi thiếu code.
+    offline_points = 1.0
+    if checks["has_edge_cases"]:
+        offline_points += 1.0
+    if checks["word_count"] >= 150:
+        offline_points += 1.0
     if syntax_score is not None and syntax_score > 0:
-        offline_points += 0.5 * min(1.0, syntax_score)
+        offline_points += min(1.0, syntax_score)
     if style_score is not None and style_score > 0:
-        offline_points += 0.5 * min(1.0, style_score)
+        offline_points += min(1.0, style_score)
     offline_score = round(min(5.0, max(1.0, offline_points)), 2)
 
     errors: list[str] = [e for e in (syntax_err, style_err) if e]
@@ -152,6 +170,8 @@ async def evaluate_editorial_draft(
             "error": "; ".join(errors) if errors else None,
             "overall_score": offline_score,
             "offline_score": offline_score,
+            "content_score": offline_content_score,
+            "code_score": offline_code_score,
             "checks": checks,
             "scores": scores,
             "feedback": feedback,
@@ -172,6 +192,11 @@ async def evaluate_editorial_draft(
     lang_enum = LanguageEnum.ZH if language == "zh" else LanguageEnum.EN
     judge_model = create_openjudge_deepseek_model(env_path=env_path)
     llm_vals: list[float] = []
+    content_vals: list[float] = []
+    code_vals: list[float] = list(offline_code_vals)
+    content_errors: list[str] = []
+    code_errors: list[str] = [e for e in (syntax_err, style_err) if e]
+    code_for_bugs = ""
     try:
         comp_grader = ResponseCompletenessGrader(model=judge_model, language=lang_enum)
         inst_grader = InstructionFollowingGrader(model=judge_model, language=lang_enum)
@@ -197,14 +222,16 @@ async def evaluate_editorial_draft(
             "reason": inst_reason,
             "error": inst_err,
         }
-        errors.extend(e for e in (comp_err, inst_err) if e)
+        content_errors.extend(e for e in (comp_err, inst_err) if e)
+        errors.extend(content_errors)
 
         if comp_score is not None and comp_score < 4.0:
             feedback.append(f"ResponseCompleteness ({comp_score:.1f}/5): {comp_reason}")
         if inst_score is not None and inst_score < 4.0:
             feedback.append(f"InstructionFollowing ({inst_score:.1f}/5): {inst_reason}")
 
-        llm_vals = [v for v in (comp_score, inst_score) if v is not None]
+        content_vals = [v for v in (comp_score, inst_score) if v is not None]
+        llm_vals = list(content_vals)
         code_for_bugs = code_text.strip() or "\n\n".join(_CODE_BLOCK_RE.findall(draft or ""))
         if code_for_bugs:
             bug_grader = CodeBugDetectionGrader(model=judge_model, language=lang_enum)
@@ -217,9 +244,11 @@ async def evaluate_editorial_draft(
                 "error": bug_err,
             }
             if bug_err:
+                code_errors.append(bug_err)
                 errors.append(bug_err)
             elif bug_score is not None:
                 llm_vals.append(bug_score)
+                code_vals.append(bug_score)
                 if bug_score < 4.0:
                     feedback.append(f"CodeBugDetection ({bug_score:.1f}/5): {bug_reason}")
     finally:
@@ -227,6 +256,16 @@ async def evaluate_editorial_draft(
         if client is not None and hasattr(client, "close"):
             await client.close()
 
+    content_score: float | None = (
+        round(sum(content_vals) / len(content_vals), 2)
+        if content_vals and not content_errors
+        else None
+    )
+    code_score: float | None = (
+        round(sum(code_vals) / len(code_vals), 2)
+        if code_for_bugs and code_vals and not code_errors
+        else None
+    )
     if errors:
         overall_score: float | None = None
     else:
@@ -239,6 +278,8 @@ async def evaluate_editorial_draft(
         "error": "; ".join(errors) if errors else None,
         "overall_score": overall_score,
         "offline_score": offline_score,
+        "content_score": content_score,
+        "code_score": code_score,
         "checks": checks,
         "scores": scores,
         "feedback": feedback,
@@ -247,8 +288,11 @@ async def evaluate_editorial_draft(
 
 def format_critic_report(report: dict[str, Any]) -> str:
     """Định dạng kết quả evaluate_editorial_draft thành bảng Markdown gọn."""
+    content_txt = f"{report['content_score']}/5" if report.get("content_score") is not None else "N/A"
+    code_txt = f"{report['code_score']}/5" if report.get("code_score") is not None else "N/A"
     lines = [
-        f"Critic backend: `{report['backend']}` | ok: `{report['ok']}` | overall: `{report['overall_score']}`/5",
+        f"Critic backend: `{report['backend']}` | ok: `{report['ok']}` | "
+        f"overall: `{report['overall_score']}`/5 | content: `{content_txt}` | code: `{code_txt}`",
     ]
     if report["error"]:
         lines.append(f"- ERROR: {report['error']}")

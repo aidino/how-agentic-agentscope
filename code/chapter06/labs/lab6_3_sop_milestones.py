@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from agentscope.message import UserMsg
-from agentscope.sop import SOP, SOPEngine, SOPPhase
+from agentscope.sop import SOP, SOPEngine
 
 from chapter06.studio.sop_workflow import MilestoneGateStep
 

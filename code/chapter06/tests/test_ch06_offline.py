@@ -15,7 +15,6 @@ from agentscope.model import ChatModelBase, ChatResponse
 from agentscope.model._model_response import FinishedReason
 from agentscope.permission import PermissionBehavior, PermissionContext, PermissionMode
 from agentscope.sop import SOP, SOPPhase, SOPEngine
-from agentscope.types import ReplyFinishedReason
 
 CHAPTER06_DIR = Path(__file__).resolve().parents[1]
 BRIEF_PATH = CHAPTER06_DIR / "data" / "briefs" / "async_rate_limiter.md"
@@ -529,3 +528,159 @@ async def test_run_editorial_team_handles_interleaved_text_blocks() -> None:
         "brief",
     )
     assert res_ctx["final_text"] == "Chốt từ context Leader."
+
+
+def test_reconciler_sanitizes_subprocess_env_and_isolates_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Subprocess chạy code chưa tin cậy tuyệt đối KHÔNG được kế thừa `DEEPSEEK_API_KEY` hay secret host."""
+    from chapter06.studio.reconciler import reconcile_artifacts
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-secret-must-not-leak")
+    monkeypatch.setenv("HOST_INTERNAL_TOKEN", "host-token-must-not-leak")
+
+    code_file = tmp_path / "rate_limiter.py"
+    code_file.write_text(
+        '''"""Kiểm tra cô lập env và cờ -I."""
+import os
+import sys
+
+
+def check_env() -> bool:
+    assert os.environ.get("DEEPSEEK_API_KEY") is None, "DEEPSEEK_API_KEY leaked!"
+    assert os.environ.get("HOST_INTERNAL_TOKEN") is None, "HOST_INTERNAL_TOKEN leaked!"
+    assert sys.flags.isolated == 1, f"expected isolated=1, got {sys.flags.isolated}"
+    return True
+
+
+if __name__ == "__main__":
+    assert check_env() is True
+    print("OK: sanitized-and-isolated")
+''',
+        encoding="utf-8",
+    )
+    doc_file = tmp_path / "article.md"
+    doc_file.write_text("# Env Check\n\nGọi hàm `check_env()` để xác nhận cô lập.\n", encoding="utf-8")
+
+    report = reconcile_artifacts(doc_file, code_file, run_code_check=True)
+    assert report["ok"] is True, report["issues"]
+    assert report["runtime_ok"] is True
+    assert "sk-secret-must-not-leak" not in report["runtime_output"]
+    assert "host-token-must-not-leak" not in report["runtime_output"]
+    assert "OK: sanitized-and-isolated" in report["runtime_output"]
+
+
+def test_reconciler_tracks_annassign_and_async_with_instances(tmp_path: Path) -> None:
+    """Phát hiện phương thức sai trên biến gán `ast.AnnAssign`, `with` và `async with`; bỏ qua stdlib mở rộng."""
+    from chapter06.studio.reconciler import reconcile_artifacts
+
+    code_file = tmp_path / "rate_limiter.py"
+    code_file.write_text(
+        '''"""Module kiểm thử AnnAssign và AsyncWith."""
+
+
+class AsyncTokenBucketRateLimiter:
+    def acquire(self) -> float:
+        return 0.0
+
+    def __enter__(self) -> "AsyncTokenBucketRateLimiter":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    async def __aenter__(self) -> "AsyncTokenBucketRateLimiter":
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        return None
+''',
+        encoding="utf-8",
+    )
+    doc_bad = tmp_path / "bad.md"
+    doc_bad.write_text(
+        """# Demo
+
+```python
+from rate_limiter import AsyncTokenBucketRateLimiter
+
+async def demo():
+    limiter: AsyncTokenBucketRateLimiter = AsyncTokenBucketRateLimiter()
+    limiter.missing_from_ann()
+    with AsyncTokenBucketRateLimiter() as sync_lim:
+        sync_lim.missing_from_with()
+    async with AsyncTokenBucketRateLimiter() as async_lim:
+        async_lim.missing_from_async_with()
+```
+""",
+        encoding="utf-8",
+    )
+    bad_report = reconcile_artifacts(doc_bad, code_file, run_code_check=False)
+    assert bad_report["ok"] is False
+    assert "missing_from_ann" in bad_report["missing_in_code"]
+    assert "missing_from_with" in bad_report["missing_in_code"]
+    assert "missing_from_async_with" in bad_report["missing_in_code"]
+
+    doc_good = tmp_path / "good.md"
+    doc_good.write_text(
+        """# Demo
+
+Có thể kết hợp `datetime.now()`, `decimal.Decimal()`, `hashlib.sha256()`, `threading.Lock()`, `contextlib.suppress()`.
+
+```python
+from rate_limiter import AsyncTokenBucketRateLimiter
+
+async def demo():
+    limiter: AsyncTokenBucketRateLimiter = AsyncTokenBucketRateLimiter()
+    limiter.acquire()
+    async with AsyncTokenBucketRateLimiter() as async_lim:
+        async_lim.acquire()
+```
+""",
+        encoding="utf-8",
+    )
+    good_report = reconcile_artifacts(doc_good, code_file, run_code_check=False)
+    assert good_report["ok"] is True
+    assert good_report["missing_in_code"] == []
+
+
+@pytest.mark.asyncio
+async def test_critic_separates_content_and_code_scores_without_triple_counting() -> None:
+    """`content_score` và `code_score` được tách bạch; thiếu code không bị trừ 3 lần trong `offline_score`."""
+    from chapter06.studio.critic import evaluate_editorial_draft, format_critic_report
+
+    brief = BRIEF_PATH.read_text(encoding="utf-8")
+    filler = " ".join(["token"] * 160)
+    prose_only = f"# Token Bucket\n\nPhân tích edge-case tránh deadlock và race condition.\n\n{filler}\n"
+    prose_with_code = (
+        prose_only
+        + """
+```python
+def try_acquire(tokens: float = 1.0) -> bool:
+    return tokens > 0
+```
+"""
+    )
+
+    weak_eval = await evaluate_editorial_draft(brief, "# Token Bucket\n\nRất ngắn.\n", use_llm_judge=False)
+    prose_eval = await evaluate_editorial_draft(brief, prose_only, use_llm_judge=False)
+    full_eval = await evaluate_editorial_draft(brief, prose_with_code, use_llm_judge=False)
+
+    assert weak_eval["content_score"] == 1.0
+    assert weak_eval["code_score"] is None
+    assert weak_eval["offline_score"] == 1.0
+
+    assert prose_eval["content_score"] == 5.0
+    assert prose_eval["code_score"] is None
+    assert prose_eval["offline_score"] == 3.0
+
+    assert full_eval["content_score"] == 5.0
+    assert full_eval["code_score"] == 5.0
+    assert full_eval["offline_score"] == 5.0
+    # Đúng +2.0 từ 2 code grader (syntax_check + code_style), không cộng trùng has_code_example
+    assert full_eval["offline_score"] - prose_eval["offline_score"] == pytest.approx(2.0)
+
+    rendered = format_critic_report(prose_eval)
+    assert "content: `5.0/5`" in rendered
+    assert "code: `N/A`" in rendered
