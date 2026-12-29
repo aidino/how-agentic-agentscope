@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import AsyncGenerator
 
@@ -24,7 +25,9 @@ from agentscope.model import ChatModelBase, ChatResponse, ChatUsage, FinishedRea
 from agentscope.state import AgentState
 from pydantic import SecretStr
 
+from chapter01 import trace_inspector
 from chapter01.trace_inspector import format_event_line
+from chapter01.travel_assistant import main as ch01_main
 from chapter01.travel_assistant.main import create_travel_agent
 from chapter01.travel_assistant.tools import build_travel_toolkit
 
@@ -140,6 +143,78 @@ async def test_read_travel_doc_blocks_symlink_escape(tmp_path: Path):
     payload = json.loads(_extract_result_text(resp))
     assert payload["ok"] is False
     assert "thư mục dữ liệu" in payload["error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_read_travel_doc_blocks_null_byte():
+    toolkit = build_travel_toolkit(DATA_DIR)
+    resp = await _invoke_tool(
+        toolkit, "read_travel_doc", {"filename": "preferences.md\x00.txt"}
+    )
+    assert resp.state == ToolResultState.ERROR
+    payload = json.loads(_extract_result_text(resp))
+    assert payload["ok"] is False
+    assert payload["error"]
+
+
+@pytest.mark.asyncio
+async def test_read_travel_doc_handles_non_utf8_file(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    bad_file = data_dir / "binary.md"
+    bad_file.write_bytes(b"\x80\x81\xff")
+
+    toolkit = build_travel_toolkit(data_dir)
+    resp = await _invoke_tool(toolkit, "read_travel_doc", {"filename": "binary.md"})
+    assert resp.state == ToolResultState.ERROR
+    payload = json.loads(_extract_result_text(resp))
+    assert payload["ok"] is False
+    assert "utf-8" in payload["error"].lower()
+
+
+def test_main_console_awaits_launch_console(monkeypatch: pytest.MonkeyPatch):
+    sentinel_agent = object()
+    called_with: list[object] = []
+
+    def _fake_create_agent(*, max_iters: int = 8):
+        assert max_iters == 5
+        return sentinel_agent
+
+    async def _fake_launch_console(agent):
+        called_with.append(agent)
+
+    monkeypatch.setattr(ch01_main, "create_travel_agent", _fake_create_agent)
+    monkeypatch.setattr(ch01_main, "launch_console", _fake_launch_console)
+    monkeypatch.setattr(sys, "argv", ["travel_assistant", "--console", "--max-iters", "5"])
+
+    ch01_main.main()
+    assert called_with == [sentinel_agent]
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-1"])
+def test_main_rejects_non_positive_max_iters(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bad_value: str,
+):
+    monkeypatch.setattr(sys, "argv", ["travel_assistant", "--max-iters", bad_value])
+    with pytest.raises(SystemExit) as exc_info:
+        ch01_main.main()
+    assert exc_info.value.code == 2
+    assert ">= 1" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-1"])
+def test_trace_inspector_rejects_non_positive_max_iters(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bad_value: str,
+):
+    monkeypatch.setattr(sys, "argv", ["trace_inspector", "--max-iters", bad_value])
+    with pytest.raises(SystemExit) as exc_info:
+        trace_inspector.main()
+    assert exc_info.value.code == 2
+    assert ">= 1" in capsys.readouterr().err
 
 
 @pytest.mark.asyncio

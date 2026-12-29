@@ -21,7 +21,7 @@ from agentscope.event import (
 )
 from agentscope.message import Msg, UserMsg
 
-from chapter01.travel_assistant.main import create_travel_agent
+from chapter01.travel_assistant.main import create_travel_agent, parse_positive_int
 from shared.trace_view import TraceSummary, format_trace_markdown
 
 _DELTA_EVENT_NAMES = {
@@ -153,7 +153,12 @@ def main() -> None:
             "dưới 700.000 VND/đêm và tính dự toán cho 3 ngày 2 đêm."
         ),
     )
-    parser.add_argument("--max-iters", type=int, default=8)
+    parser.add_argument(
+        "--max-iters",
+        type=parse_positive_int,
+        default=8,
+        help="Giới hạn số vòng lặp ReAct (>= 1, mặc định: 8).",
+    )
     parser.add_argument(
         "--show-deltas",
         action="store_true",

@@ -9,9 +9,9 @@ Thư mục này triển khai dự án mở đầu **Travel Assistant v1** trực
 | `data/preferences.md` | Sở thích du lịch Đà Lạt mẫu (yên tĩnh, đi chậm, không tự lái xe máy). |
 | `data/constraints.md` | Ràng buộc chuyến đi 3 ngày 2 đêm, ngân sách tối đa 4.500.000 VND. |
 | `travel_assistant/tools.py` | `build_travel_toolkit(data_dir)` tạo `Toolkit` gồm 3 `FunctionTool` read-only (`read_travel_doc`, `search_stays`, `estimate_budget`) kèm quyền `PermissionBehavior.ALLOW` tường minh và chống path traversal/symlink escape. |
-| `travel_assistant/main.py` | `create_travel_agent` & `run_trip_request`: khởi tạo `Agent`, `ModelConfig`, `ReActConfig`; hỗ trợ chạy CLI tự động hoặc tương tác via `launch_console(agent)`. |
+| `travel_assistant/main.py` | `create_travel_agent` & `run_trip_request`: khởi tạo `Agent`, `ModelConfig`, `ReActConfig`; hỗ trợ chạy CLI tự động hoặc tương tác via `asyncio.run(launch_console(agent))`. |
 | `trace_inspector.py` | Lắng nghe `agent.reply_stream(..., yield_final_msg=True)` để in từng sự kiện `EventBase` (`ReplyStartEvent`, `ModelCallStartEvent`, `ModelCallEndEvent`, `ToolCallStartEvent`, `ToolResultEndEvent`, `ReplyEndEvent`) và cấu trúc `AgentState`. |
-| `tests/test_ch01_offline.py` | 12 kiểm thử unit offline (0 token): schema toolkit, đọc file, chặn traversal/symlink, lọc phòng, số học dự toán, dây nối `Agent`/`ReActConfig`, định dạng sự kiện. |
+| `tests/test_ch01_offline.py` | 19 kiểm thử unit offline (0 token): schema toolkit, đọc file, chặn traversal/symlink/null byte, xử lý lỗi UTF-8, lọc phòng, số học dự toán, dây nối `Agent`/`ReActConfig`, CLI `--console`/`--max-iters`, định dạng sự kiện. |
 | `tests/test_ch01_live.py` | 2 kịch bản live với DeepSeek API: lập lịch trình Đà Lạt đa lượt & đối chiếu Fixed Workflow vs Adaptive Agent khi đổi điều kiện giữa chừng. |
 
 ## Cách chạy

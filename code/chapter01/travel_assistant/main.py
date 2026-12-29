@@ -73,6 +73,17 @@ async def run_trip_request(
     )
 
 
+def parse_positive_int(value: str) -> int:
+    """Chuyển đổi và kiểm tra tham số CLI là số nguyên >= 1."""
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Giá trị phải là số nguyên >= 1.") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("Giá trị phải là số nguyên >= 1.")
+    return parsed
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Travel Assistant v1 trên AgentScope 2.0.13 (Chương 1)."
@@ -93,9 +104,9 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--max-iters",
-        type=int,
+        type=parse_positive_int,
         default=8,
-        help="Giới hạn số vòng lặp ReAct (mặc định: 8).",
+        help="Giới hạn số vòng lặp ReAct (>= 1, mặc định: 8).",
     )
     parser.add_argument(
         "--verbose",
@@ -114,7 +125,7 @@ def main() -> None:
     args = _parse_args()
     if args.console:
         agent = create_travel_agent(max_iters=args.max_iters)
-        launch_console(agent)
+        asyncio.run(launch_console(agent))
         return
 
     summary = asyncio.run(

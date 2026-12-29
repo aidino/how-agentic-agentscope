@@ -200,7 +200,7 @@ sequenceDiagram
 ### 3.4. Ba phát hiện quan trọng khi soi mã nguồn thực tế `agentscope==2.0.13`
 
 1. **Một `Msg` trợ lý gom toàn bộ một lượt ReAct:** Bạn sẽ bất ngờ ở Mục 5 khi thấy `cur_iter=4` nhưng `len(agent.state.context)` chỉ là **`2`**! Nguyên nhân nằm trong `AgentState.append_context()`: mọi `TextBlock`, `ToolCallBlock` và `ToolResultBlock` phát sinh trong cùng một `reply_id` đều được **gộp nối tiếp vào cùng một `Msg` có `role="assistant"`**, giúp tách bạch gọn gàng từng lượt hội thoại người dùng–trợ lý.
-2. **Mặc định an toàn `ASK` trên `FunctionTool`:** Khác với nhiều framework cho chạy tự do hàm Python ngay khi đăng ký, `FunctionTool(..., permission=None)` trong `agentscope==2.0.13` mặc định trả `PermissionDecision(behavior=PermissionBehavior.ASK)` (*"Custom function tools must be explicitly allowed by the user."*). Nếu quên gán quyền, Agent sẽ dừng lại chờ xác nhận thay vì tự chạy tool! Do đó, trong Chương 1 ta gắn tường minh `PermissionBehavior.ALLOW` cho đúng 3 công cụ chỉ đọc/tính toán an toàn — tuân thủ đúng nguyên tắc đặc quyền tối thiểu (*least privilege*).
+2. **Mặc định an toàn `ASK` trên `FunctionTool` (khi `is_read_only=False`) và đường tắt chỉ đọc trong `PermissionEngine`:** Khi `is_read_only=False` (mặc định), `FunctionTool(..., permission=None)` trong `agentscope==2.0.13` trả `PermissionDecision(behavior=PermissionBehavior.ASK)` (*"Custom function tools must be explicitly allowed by the user."*) ở bước 4 (`tool.check_permissions()`). Ngược lại, khi `is_read_only=True`, bước 3 (read-only fast path) của `PermissionEngine` đã tự động `ALLOW` **trước** khi tới bước 4. Do đó trong Chương 1, `_READ_ONLY_ALLOW` đóng vai trò tài liệu phòng thủ tường minh cho 3 công cụ chỉ đọc; nếu muốn ép HITL `ASK` trên một tool `is_read_only=True`, bạn phải cấu hình `ask_rules` (bước 2).
 3. **Chi tiết kiểu dữ liệu & bất đồng bộ thực tế:**
    - `Toolkit.add_tool`, `Toolkit.get_tool`, `Toolkit.get_tool_schemas` đều là hàm **`async`**.
    - `ToolCallBlock.input` là **chuỗi JSON (`str`)**, không phải `dict`.
@@ -224,7 +224,7 @@ code/chapter01/
 │   └── main.py                 # create_travel_agent, run_trip_request, CLI (--console / --dump-trace)
 ├── trace_inspector.py          # Soi trực tiếp EventBase & AgentState sau lượt chạy
 └── tests/
-    ├── test_ch01_offline.py    # 12 test offline (0 token): schema, traversal, symlink, budget, events
+    ├── test_ch01_offline.py    # 19 test offline (0 token): schema, traversal, symlink, UTF-8, null byte, CLI, events
     └── test_ch01_live.py       # 2 kịch bản live DeepSeek: lập lịch trình & đối chiếu Workflow vs Agent
 ```
 
@@ -338,7 +338,7 @@ Lưu ý tham số `model` tùy chọn chỉ nhằm cho phép truyền `_DummyCha
 Từ thư mục gốc repo (sau khi cấu hình `DEEPSEEK_API_KEY` trong `.env`):
 
 ```bash
-# 1. Chạy 12 unit test offline (0 token, ~1 giây)
+# 1. Chạy 19 unit test offline (0 token, ~1 giây)
 uv run pytest code/chapter01/tests/test_ch01_offline.py -v
 
 # 2. Chạy toàn bộ offline + 2 kịch bản live DeepSeek kèm toàn bộ trace
@@ -453,7 +453,7 @@ Trong cả hai trace, `REPLY_END` đều trả `reason=completed`, nhưng **bả
 
 ### 5 bẫy thường gặp trên `agentscope==2.0.13`
 
-1. **Quên `permission=` trên `FunctionTool`:** Mặc định là `PermissionBehavior.ASK`, khiến Agent dừng đột ngột chờ người dùng xác nhận trong kịch bản chạy tự động không gắn UI.
+1. **Quên `permission=` trên `FunctionTool` có `is_read_only=False` (mặc định):** Khi tool không đánh dấu chỉ đọc, `tool.check_permissions()` rơi về `PermissionBehavior.ASK`, khiến Agent dừng đột ngột chờ người dùng xác nhận trong kịch bản tự động không gắn UI. Ngược lại, khi `is_read_only=True`, bước 3 (read-only fast path) của `PermissionEngine` đã tự động `ALLOW` trước bước 4 — muốn ép hỏi người dùng trên tool chỉ đọc thì phải dùng `ask_rules`.
 2. **Gọi `Toolkit.get_tool_schemas()` / `get_tool()` / `add_tool()` không có `await`:** Cả ba đều là coroutine `async` trong `2.0.13`; quên `await` sẽ nhận coroutine object và phát `RuntimeWarning`.
 3. **Truyền `dict` vào `ToolCallBlock(input=...)`:** Pydantic v2 sẽ báo lỗi `ValidationError` vì `input` bắt buộc là chuỗi JSON (`str`).
 4. **Cộng dồn mọi chunk khi gọi trực tiếp `DeepSeekChatModel`:** Stream trả các chunk tăng dần (`is_last=False`) rồi kết thúc bằng một chunk đầy đủ (`is_last=True`). Nếu nối hết chuỗi của mọi chunk sẽ bị **lặp đôi toàn bộ câu trả lời**! Chỉ lấy `if chunk.is_last:` (hoặc dùng `Agent.reply_stream` vốn đã tách sự kiện chuẩn).

@@ -1,8 +1,11 @@
 """Các công cụ đọc tài liệu, tra nơi lưu trú mô phỏng và dự toán chi phí cho Chương 1.
 
-Tất cả công cụ đều là read-only/pure và được gắn quyền `PermissionBehavior.ALLOW`
-tường minh để tuân thủ nguyên tắc đặc quyền tối thiểu trong `agentscope==2.0.13`
-(mặc định `FunctionTool(permission=None)` sẽ trả `ASK` để chờ người dùng xác nhận).
+Tất cả công cụ đều là read-only/pure (`is_read_only=True`). Trong `agentscope==2.0.13`,
+`FunctionTool(permission=None)` chỉ rơi về `PermissionBehavior.ASK` khi `is_read_only=False`
+(mặc định); với `is_read_only=True`, bước 3 (read-only fast path) của `PermissionEngine`
+đã tự động cho phép trước bước 4 (`tool.check_permissions()`). Do đó `_READ_ONLY_ALLOW`
+được giữ như tài liệu phòng thủ tường minh; muốn ép HITL `ASK` lên tool chỉ đọc thì phải
+cấu hình `ask_rules`.
 """
 
 from __future__ import annotations
@@ -101,32 +104,70 @@ def build_travel_toolkit(data_dir: Path) -> Toolkit:
                 is_error=True,
             )
 
-        relative = Path(filename.strip())
-        if relative.is_absolute() or relative.drive:
+        raw_name = filename.strip()
+        if "\x00" in raw_name:
             return _json_chunk(
                 {
                     "ok": False,
-                    "error": "Chỉ cho phép đọc đường dẫn tương đối bên trong thư mục dữ liệu.",
+                    "error": "Tên file chứa ký tự null byte không hợp lệ.",
                 },
                 is_error=True,
             )
 
-        # Resolve cả symlink trước khi kiểm tra is_relative_to để chặn thoát khỏi thư mục dữ liệu.
-        target = (base_dir / relative).resolve()
-        if not target.is_relative_to(base_dir):
+        try:
+            relative = Path(raw_name)
+            if relative.is_absolute() or relative.drive:
+                return _json_chunk(
+                    {
+                        "ok": False,
+                        "error": "Chỉ cho phép đọc đường dẫn tương đối bên trong thư mục dữ liệu.",
+                    },
+                    is_error=True,
+                )
+
+            # Resolve cả symlink trước khi kiểm tra is_relative_to để chặn thoát khỏi thư mục dữ liệu.
+            target = (base_dir / relative).resolve()
+            if not target.is_relative_to(base_dir):
+                return _json_chunk(
+                    {
+                        "ok": False,
+                        "error": "Đường dẫn vượt ra ngoài phạm vi thư mục dữ liệu được phép.",
+                    },
+                    is_error=True,
+                )
+
+            if not target.is_file():
+                return _json_chunk(
+                    {
+                        "ok": False,
+                        "error": f"Không tìm thấy tài liệu '{raw_name}' trong thư mục dữ liệu.",
+                    },
+                    is_error=True,
+                )
+        except ValueError:
             return _json_chunk(
                 {
                     "ok": False,
-                    "error": "Đường dẫn vượt ra ngoài phạm vi thư mục dữ liệu được phép.",
+                    "error": "Đường dẫn tài liệu không hợp lệ.",
                 },
                 is_error=True,
             )
 
-        if not target.is_file():
+        try:
+            content = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
             return _json_chunk(
                 {
                     "ok": False,
-                    "error": f"Không tìm thấy tài liệu '{filename.strip()}' trong thư mục dữ liệu.",
+                    "error": f"Không thể giải mã tài liệu '{relative.as_posix()}' theo chuẩn UTF-8.",
+                },
+                is_error=True,
+            )
+        except ValueError:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error": "Đường dẫn tài liệu không hợp lệ.",
                 },
                 is_error=True,
             )
@@ -135,7 +176,7 @@ def build_travel_toolkit(data_dir: Path) -> Toolkit:
             {
                 "ok": True,
                 "filename": relative.as_posix(),
-                "content": target.read_text(encoding="utf-8"),
+                "content": content,
             }
         )
 
