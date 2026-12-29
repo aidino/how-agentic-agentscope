@@ -21,6 +21,6 @@
 
 - **Mã cơ sở:** `DL-VT-42` (khu đường Triệu Việt Vương, cách trung tâm khoảng 2,5 km).
 - **Phong cách:** Nhà gỗ giữa đồi thông, `quiet=True`, tự nhận phòng bằng mã khóa (`self check-in`).
-- **Giá tham khảo:** 1.150.000 VND / đêm (chưa bao gồm bữa sáng).
+- **Giá tham khảo:** 1.150.000 VND / đêm (chưa bao gồm bữa sáng; giá 680.000 VND/đêm ở danh mục Chương 3 là mức mùa thấp điểm/giữa tuần, còn mức ở đây áp dụng cao điểm cuối tuần — dữ liệu mô phỏng học tập).
 - **Chính sách trả phòng:** Giờ trả phòng tiêu chuẩn là 12:00 trưa. Khách đặt từ 2 đêm liên tiếp và đọc mã ưu đãi `DOC-SACH-3N2D` được hỗ trợ trả phòng muộn miễn phí đến 15:30 chiều để kịp di chuyển ra sân bay.
 - **Ẩm thực địa phương gần trung tâm:** Bánh căn (khoảng 40.000 – 60.000 VND/phần), bánh mì xíu mại (25.000 – 35.000 VND/phần), lẩu gà lá é (220.000 – 300.000 VND/nồi nhỏ).

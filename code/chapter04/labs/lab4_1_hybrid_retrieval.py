@@ -16,6 +16,7 @@ from chapter04.travel_assistant.rag_setup import (
     compute_bm25_scores,
     expand_chunk_neighbors,
     hybrid_rerank_details,
+    merge_candidate_union,
     reciprocal_rank_fusion,
 )
 from shared.embeddings import LocalEmbeddingModel
@@ -51,6 +52,18 @@ LAB_QUERIES: list[dict[str, Any]] = [
         "expected_source": "da_lat_guide.md",
         "expected_keyword": "DOC-SACH-3N2D",
     },
+    {
+        "label": "Ngữ nghĩa paraphrase (hoàn hủy sát giờ)",
+        "query": "hủy chỗ sát ngày khởi hành bị phạt bao nhiêu phần trăm",
+        "expected_source": "transport_rules_2026.md",
+        "expected_keyword": "15%",
+    },
+    {
+        "label": "Ngữ nghĩa paraphrase (cấm xe phố đi bộ)",
+        "query": "buổi tối mấy giờ hạn chế ô tô xe máy đi vào khu trung tâm cổ",
+        "expected_source": "hoi_an_guide.md",
+        "expected_keyword": "21:30",
+    },
 ]
 
 
@@ -64,11 +77,16 @@ def _metrics_at_k(
     source: str,
     keyword: str,
     k: int = 3,
-) -> tuple[bool, float, float]:
+) -> tuple[bool, float, float, float]:
     top = results[:k]
     hit_at_1 = bool(top and _chunk_matches(top[0], source, keyword))
     relevant_hits = 1 if any(_chunk_matches(r, source, keyword) for r in top) else 0
-    return hit_at_1, relevant_hits / k, float(relevant_hits)
+    rr = 0.0
+    for rank, r in enumerate(results, start=1):
+        if _chunk_matches(r, source, keyword):
+            rr = 1.0 / rank
+            break
+    return hit_at_1, relevant_hits / k, float(relevant_hits), rr
 
 
 async def run_lab(*, db_dir: Path | None = None, top_k: int = 6) -> dict[str, Any]:
@@ -93,7 +111,7 @@ async def run_lab(*, db_dir: Path | None = None, top_k: int = 6) -> dict[str, An
 
         rows: list[dict[str, Any]] = []
         summary_counts = {
-            name: {"hit1": 0, "p3_sum": 0.0, "r3_sum": 0.0}
+            name: {"hit1": 0, "p3_sum": 0.0, "r3_sum": 0.0, "rr_sum": 0.0}
             for name in ("dense", "bm25", "rrf", "hybrid")
         }
 
@@ -113,8 +131,10 @@ async def run_lab(*, db_dir: Path | None = None, top_k: int = 6) -> dict[str, An
             bm25_hits = bm25_all[:top_k]
 
             rrf_hits = reciprocal_rank_fusion([dense_hits, bm25_hits], k=60)[:top_k]
-            hybrid_details = hybrid_rerank_details(q, dense_hits, alpha=0.7)
-            hybrid_hits = [d["result"] for d in hybrid_details]
+            # Hợp nhất ứng viên (dense top-K ∪ BM25 top-K) trước khi tái xếp hạng hybrid
+            union_candidates = merge_candidate_union(dense_hits, bm25_hits)
+            hybrid_details = hybrid_rerank_details(q, union_candidates, alpha=0.7)
+            hybrid_hits = [d["result"] for d in hybrid_details][:top_k]
 
             row: dict[str, Any] = {
                 "label": item["label"],
@@ -128,16 +148,18 @@ async def run_lab(*, db_dir: Path | None = None, top_k: int = 6) -> dict[str, An
                 ("rrf", rrf_hits),
                 ("hybrid", hybrid_hits),
             ):
-                hit1, p3, r3 = _metrics_at_k(ranked, src, kw, k=3)
+                hit1, p3, r3, rr = _metrics_at_k(ranked, src, kw, k=3)
                 summary_counts[name]["hit1"] += int(hit1)
                 summary_counts[name]["p3_sum"] += p3
                 summary_counts[name]["r3_sum"] += r3
+                summary_counts[name]["rr_sum"] += rr
                 row["methods"][name] = {
                     "top1": f"{ranked[0].chunk.source}#{ranked[0].chunk.chunk_index}" if ranked else "-",
                     "top1_score": round(ranked[0].score, 3) if ranked else 0.0,
                     "hit1": hit1,
                     "p3": round(p3, 3),
                     "r3": round(r3, 3),
+                    "rr": round(rr, 3),
                 }
             row["dl_neighbor_preview"] = None
             if item["label"] == "Mã thực thể tàu Đà Lạt" and hybrid_hits:
@@ -154,6 +176,7 @@ async def run_lab(*, db_dir: Path | None = None, top_k: int = 6) -> dict[str, An
                 "hit1": f"{vals['hit1']}/{n}",
                 "mean_p3": round(vals["p3_sum"] / n, 3),
                 "mean_r3": round(vals["r3_sum"] / n, 3),
+                "mrr": round(vals["rr_sum"] / n, 3),
             }
             for name, vals in summary_counts.items()
         }
@@ -177,9 +200,12 @@ def main() -> None:
             f"| `{m['hybrid']['top1']}` ({m['hybrid']['top1_score']:.3f}, {'✅' if m['hybrid']['hit1'] else '❌'}) "
             f"| `{row['expected']}` |"
         )
-    print("\n## Tổng hợp")
+    print("\n## Tổng hợp (lưu ý: truy vấn đơn mục tiêu có trần Precision@3 <= 1/3 ≈ 0.333)")
     for name, agg in report["aggregates"].items():
-        print(f"- **{name}**: Hit@1={agg['hit1']} | Precision@3={agg['mean_p3']:.3f} | Recall@3={agg['mean_r3']:.3f}")
+        print(
+            f"- **{name}**: Hit@1={agg['hit1']} | Precision@3={agg['mean_p3']:.3f} "
+            f"| Recall@3={agg['mean_r3']:.3f} | MRR={agg['mrr']:.3f}"
+        )
     for row in report["rows"]:
         if row["dl_neighbor_preview"]:
             print(f"\n**Context expansion (window=1) quanh `{row['methods']['hybrid']['top1']}`:** {row['dl_neighbor_preview']}")

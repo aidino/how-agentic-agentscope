@@ -47,7 +47,7 @@ Kế thừa khung tổng quan của `how-agentic` (mục 4.1.3), không có mộ
 | **GraphRAG** | Trích thực thể & quan hệ thành đồ thị tri thức (knowledge graph) | Giỏi câu hỏi nhiều bước (multi-hop) và tóm tắt toàn cục | Tốn chi phí dựng & cập nhật thực thể, khó đồng bộ khi file đổi | Tích hợp tool/graph store riêng hoặc memory graph ở Ch 5 |
 | **Agentic RAG** | LLM tự quyết gọi tool tìm kiếm, tự đánh giá đủ bằng chứng hay chưa, gọi thêm/đọc mở rộng rồi mới trả lời | Linh hoạt với câu hỏi đa ý, biết bỏ qua kết quả nhiễu & tự dừng | Tốn nhiều lượt gọi LLM hơn → cần giới hạn ngân sách (`ReActConfig.max_iters`) | `RAGMiddleware(mode="agentic")` + `read_source_chunks` |
 
-Trong Chương 4, *Travel Assistant* v4 kết hợp **Agentic RAG + Hybrid Retrieval (Advanced RAG)** trên dữ liệu văn bản: `search_knowledge` do Agent chủ động gọi, còn `hybrid_rerank` + `expand_chunk_neighbors` giải quyết bài toán mã thực thể và ranh giới cắt đoạn.
+Trong Chương 4, *Travel Assistant* v4 kết hợp **Agentic RAG + Hybrid Retrieval (Advanced RAG)** trên dữ liệu văn bản: `RAGMiddleware(mode="agentic")` cung cấp tool `search_knowledge` (dense retrieval gốc của AgentScope), còn `search_guides_hybrid` bổ sung nhánh **union dense top-K ∪ BM25 top-K + `hybrid_rerank`** cho các mã thực thể chính xác (`DL-TR-07`, `HUE-KD-02`, `DOC-SACH-3N2D`), cùng `read_source_chunks` / `expand_chunk_neighbors` để vá ranh giới cắt đoạn. Ở chế độ `mode="static"`, `build_system_prompt_v4("static")` chỉ dẫn mô hình bám chặt ngữ cảnh `<system-reminder>` được chèn sẵn thay vì gọi công cụ tìm kiếm không tồn tại.
 
 ### 2.2. Đường ống Hybrid RAG, Grounding & Abstention
 
@@ -65,12 +65,12 @@ Kết hợp cả hai theo hai cách kinh điển:
 ```mermaid
 flowchart LR
     U["Truy vấn người dùng (tiếng Việt)"] --> R{"Chế độ RAGMiddleware"}
-    R -->|agentic| T["Tool search_knowledge"]
+    R -->|agentic| T["search_knowledge (dense) + search_guides_hybrid (union BM25)"]
     R -->|static| H["Hook on_reasoning (cur_iter == 0)"]
     T --> E["LocalEmbeddingModel (384d ONNX)"]
     H --> E
     E --> Z["ZvecStore (HNSW COSINE)"]
-    Z --> HY["hybrid_rerank (alpha=0.7) / RRF"]
+    Z --> HY["union + hybrid_rerank (alpha=0.7) / RRF"]
     HY --> EX["list_chunks + SHA-256 check"]
     EX --> G{"Đủ bằng chứng?"}
     G -->|Có| ANS["Grounded Answer + [source: file.md]"]
@@ -191,7 +191,7 @@ flowchart TB
 5. **`AgenticMemoryMiddleware` (`middleware/_longterm_memory/_agentic_memory/_middleware.py`):**
    - Lưu bộ nhớ dưới dạng **Markdown** (`MEMORY.md` làm chỉ mục giới hạn `memory_max_tokens=4000` + các tệp chủ đề `.md` có YAML frontmatter `name`, `description`, `type`).
    - `on_system_prompt` chèn `DEFAULT_MEMORY_INSTRUCTIONS` + nội dung `MEMORY.md` ngay vào system prompt. Khi `retrieval_async=True`, `AgenticMemoryMiddleware` chạy nền `asyncio.create_task` dùng structured output chọn tệp liên quan và `on_reasoning` chỉ poll `self._retrieval_task.done()` mà không `await` (nên dễ lỡ cửa sổ trong lượt trả lời 1-shot; cảnh báo nguyên văn *"a single-shot reply may finish first"* nằm trong docstring của `ReMeMiddleware` tại `_reme/_middleware.py:22-23`, không phải `_agentic_memory/_middleware.py`). Vì vậy trong Lab 4-3 ta đặt `retrieval_async=False` để `MEMORY.md` luôn được nạp tất định và Agent chủ động gọi `Read`.
-   - Không có tool ghi riêng: yêu cầu LLM dùng `Read`/`Write` sẵn có trong `Toolkit`. Ở chế độ quyền mặc định (`PermissionMode.DEFAULT`), `Write` sẽ dừng ở `require_user_confirm`; ta cấp `PermissionContext(mode=PermissionMode.ACCEPT_EDITS, working_directories={mem_key: AdditionalWorkingDirectory(path=mem_key, source="session")})` chỉ gói gọn trong thư mục bộ nhớ! Tương tự, với backend mặc định `sqlite`, `build_travel_assistant_v4` cấp `allow_rules={"save_travel_preference": [PermissionRule(tool_name="save_travel_preference", rule_content=None, behavior=PermissionBehavior.ALLOW, source="session")]}` (chú ý `PermissionContext.allow_rules` đánh key theo `tool_name`) để `save_travel_preference` (`is_read_only=False` vì ghi SQLite) không bị treo ở `ASK` dưới `PermissionMode.DEFAULT` mà vẫn nhường quyền ưu tiên cho `deny_rules`/`ask_rules` nếu có.
+   - Không có tool ghi riêng: yêu cầu LLM dùng `Read`/`Write` sẵn có trong `Toolkit`. **Bẫy bảo mật thực tế đã xác minh trong `.venv` (`agentscope==2.0.13`):** chỉ đặt `PermissionContext(mode=PermissionMode.ACCEPT_EDITS, working_directories={mem_key: ...})` **KHÔNG** cô lập được vào `memory_dir`! Hai nguyên nhân gốc: (a) `Write._path_in_allowed_working_path` luôn ghép `[os.getcwd()] + additional_dirs`, nên `ACCEPT_EDITS` tự cho phép ghi **mọi tệp trong repo**; (b) `Read()` đặt `is_read_only=True`, nên Step 3 fast-path trong `PermissionEngine` tự `ALLOW` trước khi gọi Step 4 `check_permissions()`, cho phép đọc **cả `.env`**. Vì vậy cả `build_travel_assistant_v4` lẫn `lab4_3_cross_session_memory.py` đều bọc thành **`JailedMemoryRead`/`JailedMemoryWrite`** kiểm tra `Path.resolve().is_relative_to(memory_dir.resolve())` (tắt cờ tĩnh `is_read_only` trên `JailedMemoryRead`, ghi đè `check_read_only`, trả `PermissionBehavior.DENY` trong `check_permissions()` và kiểm tra phòng vệ lần nữa trong `call()`), hoặc trong production nên cô lập bằng sandbox workspace riêng. Tương tự, với backend mặc định `sqlite`, `build_travel_assistant_v4` cấp `allow_rules` cho `save_travel_preference` và `retract_travel_preference` để lab headless không treo ở `ASK` (`PermissionContext.allow_rules` đánh key theo `tool_name`). **Cảnh báo production:** không auto-allow ghi đè/rút lại các trường nhạy cảm như `dietary_allergy` nếu chưa qua xác nhận người dùng hoặc chính sách kiểm soát theo trường (nguy cơ *memory poisoning* qua prompt injection!).
    - *Lưu ý chữ ký đã xác minh:* `PermissionContext.working_directories` là `dict[str, AdditionalWorkingDirectory]` (không phải `list[str]`), `LocalWorkspace` nhận `workdir=` (không phải `root_dir=`), và `FunctionTool` mặc định `is_read_only=False` (phải bật `is_read_only=True` cho mọi tool chỉ đọc như `read_source_chunks`, `read_travel_preferences`, `calculate_budget` để không bị chặn HITL!).
 6. **Chuyển tiếp sang `ReMeMiddleware` (Chương 5):**
    - `ReMeMiddleware` (`middleware/_longterm_memory/_reme/_middleware.py`, yêu cầu gói `reme-ai` chưa cài ở Ch 4) cắm vào **đúng khe `MiddlewareBase` này** với `workspace_dir`, `chat_model`, `embedding_model` và 3 chế độ `static_control | agent_control | both`. Khác biệt lớn nhất: `AgenticMemoryMiddleware` để LLM tự gọi `Write` ghi `.md` (tốt cho kiểm soát minh bạch, không cần service), còn `ReMeMiddleware` nhúng ứng dụng `reme.ReMe` in-process tự động trích xuất ở `on_reply` (`auto_memory`, tách theo `agent.state.session_id`), đánh chỉ mục lai BM25 + vector, và có job `auto_dream` nén ký ức định kỳ — ta sẽ mổ xẻ toàn bộ ở Chương 5.
@@ -218,10 +218,10 @@ flowchart TB
 | `data/guides/*.md` | 4 cẩm nang mô phỏng tiếng Việt (`da_lat_guide.md`, `hue_guide.md`, `hoi_an_guide.md`, `transport_rules_2026.md`) có mã tuyến (`DL-TR-07`, `DL-VT-42`, `HUE-KD-02`, `HA-PC-05`, `LK-BUS-01`), giá vé, giờ mở cửa theo mùa & chính sách hoàn đổi. |
 | `travel_assistant/rag_setup.py` | `build_travel_knowledge_base`, `hybrid_rerank`, `hybrid_rerank_details`, `reciprocal_rank_fusion`, `compute_bm25_scores`, `expand_chunk_neighbors`, `verify_source_version`. |
 | `travel_assistant/main.py` | `PreferenceMemoryStore` (SQLite revisioned), `PreferenceMemoryMiddleware`, `calculate_budget`, `build_read_source_chunks_tool`, `build_travel_assistant_v4`, CLI đầy đủ. |
-| `labs/lab4_1_hybrid_retrieval.py` | Offline (0 token LLM): so sánh Dense vs BM25 vs RRF vs Hybrid Rerank trên 5 truy vấn tiếng Việt + context expansion (`window=1`). |
+| `labs/lab4_1_hybrid_retrieval.py` | Offline (0 token LLM): so sánh Dense vs BM25 vs RRF vs Hybrid Rerank (union dense ∪ BM25) trên 7 truy vấn tiếng Việt (gồm 2 câu paraphrase ngữ nghĩa) với Hit@1, Precision@3, Recall@3, MRR + context expansion (`window=1`). |
 | `labs/lab4_2_grounded_answers.py` | Live DeepSeek: đối chiếu Không RAG vs `RAGMiddleware` (agentic) + kiểm chứng Abstention ngoài tài liệu. |
-| `labs/lab4_3_cross_session_memory.py` | Offline SQLite lifecycle (`RevisionConflict`, backfill `effective_at`, rút lại `value=None`) + `--live` 2 phiên tách biệt với `AgenticMemoryMiddleware`. |
-| `tests/test_ch04_offline.py` | 8 kiểm thử offline (0 LLM token) gồm path hygiene `outputs/`, roundtrip tiếng Việt `ZvecStore`, UTF-8 chunker, `hybrid_rerank`, RRF, SQLite persistence, revision/backfill/retraction, và `RAGMiddleware` static mode. |
+| `labs/lab4_3_cross_session_memory.py` | Offline SQLite lifecycle (`RevisionConflict`, backfill `effective_at`, rút lại `value=None`) + `--live` 2 phiên tách biệt với `AgenticMemoryMiddleware` (`JailedMemoryRead`/`JailedMemoryWrite`, `max_tokens=1500`). |
+| `tests/test_ch04_offline.py` | 15 kiểm thử offline (0 LLM token) gồm path hygiene `outputs/`, roundtrip tiếng Việt `ZvecStore`, UTF-8 chunker, `hybrid_rerank`, RRF, SQLite persistence, revision/backfill/retraction, `RAGMiddleware` static mode, quyền `save_travel_preference`, jail `agentic`, union rescue `search_guides_hybrid`, validate/retract + thoát `<system-reminder>`, prompt alignment, `calculate_budget` chặn số âm và `verify_source_version` chống traversal. |
 | `tests/test_ch04_live.py` | 3 kịch bản live DeepSeek (grounding citation, abstention, 2-session `AgenticMemoryMiddleware`). |
 
 > **Vệ sinh runtime:** Toàn bộ đường dẫn mặc định (`DEFAULT_ZVEC_DB_DIR`, `DEFAULT_MEMORY_DIR`, `DEFAULT_PREFS_DB_PATH`, `DEFAULT_WORKSPACE_DIR`) đều nằm trong `code/chapter04/outputs/` (đã nằm trong `.gitignore`), **tuyệt đối không** ghi dữ liệu chạy vào `code/chapter04/data/`.
@@ -231,7 +231,7 @@ flowchart TB
 Từ thư mục gốc repo (cần `--extra rag` và `DEEPSEEK_API_KEY` trong `.env` cho lệnh live):
 
 ```bash
-# 1. Toàn bộ kiểm thử Chương 4 (8 offline + 3 live DeepSeek)
+# 1. Toàn bộ kiểm thử Chương 4 (15 offline + 3 live DeepSeek = 18 kiểm thử)
 uv run pytest code/chapter04/tests/ -v -s
 
 # 2. Chỉ chạy offline (0 LLM token)
@@ -317,31 +317,34 @@ Thiết kế này giữ **system prompt hoàn toàn ổn định** (bảo toàn 
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm thật
 
-Toàn bộ số liệu dưới đây được trích trực tiếp từ lần chạy **`uv run pytest code/chapter04/tests/ -v -s` (11 passed in 30.24s, 0 warnings)** cùng hai bài lab offline trên máy cục bộ.
+Toàn bộ 15 kiểm thử offline được xác minh qua `uv run pytest code/chapter04/tests/test_ch04_offline.py -v` (0 warnings); số liệu §5.1 được đo trực tiếp từ `uv run python -m chapter04.labs.lab4_1_hybrid_retrieval` sau khi nâng cấp union + 2 truy vấn paraphrase, còn trace live ở §5.2–5.4 giữ từ lần chạy 3 kiểm thử live DeepSeek trước đó (tổng 18 kiểm thử = 15 offline + 3 live).
 
-### 5.1. Lab 4-1: Dense vs BM25 vs RRF vs Hybrid Rerank (14 chunks, `chunk_size=220, overlap=40`)
+### 5.1. Lab 4-1: Dense vs BM25 vs RRF vs Hybrid Rerank — union top-K (14 chunks, `chunk_size=220, overlap=40`)
 
 | Truy vấn | Dense #1 (score) | BM25 #1 (score) | RRF #1 (score) | Hybrid #1 (score) | Đúng mong đợi |
 | --- | --- | --- | --- | --- | --- |
-| Mã thực thể tàu Đà Lạt (`DL-TR-07`) | `transport_rules_2026.md#1` (0.712, ❌) | `da_lat_guide.md#0` (17.527, ✅) | `da_lat_guide.md#0` (0.033, ✅) | `da_lat_guide.md#0` (0.681, ✅) | `da_lat_guide.md (150.000)` |
-| Câu hỏi tự nhiên (Đại Nội Huế) | `hue_guide.md#0` (0.437, ✅) | `hue_guide.md#0` (15.606, ✅) | `hue_guide.md#0` (0.033, ✅) | `hue_guide.md#0` (0.606, ✅) | `hue_guide.md (07:00)` |
-| Mã vé Hội An (`HA-PC-05`) | `hoi_an_guide.md#0` (0.602, ✅) | `hoi_an_guide.md#0` (11.438, ✅) | `hoi_an_guide.md#0` (0.033, ✅) | `hoi_an_guide.md#0` (0.721, ✅) | `hoi_an_guide.md (80.000)` |
-| Mã xe buýt sân bay (`LK-BUS-01`) | `transport_rules_2026.md#0` (0.624, ✅) | `transport_rules_2026.md#0` (20.685, ✅) | `transport_rules_2026.md#0` (0.033, ✅) | `transport_rules_2026.md#0` (0.737, ✅) | `transport_rules_2026.md (19:00)` |
-| Diễn đạt đời thường (không mã) | `da_lat_guide.md#2` (0.477, ❌) | `da_lat_guide.md#2` (17.228, ❌) | `da_lat_guide.md#2` (0.033, ❌) | `da_lat_guide.md#2` (0.634, ❌) | `da_lat_guide.md (DOC-SACH-3N2D)` |
+| Mã thực thể tàu Đà Lạt (`DL-TR-07`) | `transport_rules_2026.md#1` (0.712, ❌) | `da_lat_guide.md#0` (17.654, ✅) | `da_lat_guide.md#0` (0.033, ✅) | `da_lat_guide.md#0` (0.681, ✅) | `da_lat_guide.md (150.000)` |
+| Câu hỏi tự nhiên (Đại Nội Huế) | `hue_guide.md#0` (0.437, ✅) | `hue_guide.md#0` (14.301, ✅) | `hue_guide.md#0` (0.033, ✅) | `hue_guide.md#0` (0.606, ✅) | `hue_guide.md (07:00)` |
+| Mã vé Hội An (`HA-PC-05`) | `hoi_an_guide.md#0` (0.602, ✅) | `hoi_an_guide.md#0` (11.519, ✅) | `hoi_an_guide.md#0` (0.033, ✅) | `hoi_an_guide.md#0` (0.721, ✅) | `hoi_an_guide.md (80.000)` |
+| Mã xe buýt sân bay (`LK-BUS-01`) | `transport_rules_2026.md#0` (0.624, ✅) | `transport_rules_2026.md#0` (20.361, ✅) | `transport_rules_2026.md#0` (0.033, ✅) | `transport_rules_2026.md#0` (0.737, ✅) | `transport_rules_2026.md (19:00)` |
+| Diễn đạt đời thường (không mã) | `da_lat_guide.md#2` (0.477, ❌) | `da_lat_guide.md#2` (14.659, ❌) | `da_lat_guide.md#2` (0.033, ❌) | `da_lat_guide.md#2` (0.634, ❌) | `da_lat_guide.md (DOC-SACH-3N2D)` |
+| Ngữ nghĩa paraphrase (hoàn hủy sát giờ) | `transport_rules_2026.md#1` (0.388, ✅) | `hoi_an_guide.md#0` (4.994, ❌) | `transport_rules_2026.md#1` (0.033, ✅) | `transport_rules_2026.md#1` (0.525, ✅) | `transport_rules_2026.md (15%)` |
+| Ngữ nghĩa paraphrase (cấm xe phố đi bộ) | `transport_rules_2026.md#2` (0.502, ❌) | `hoi_an_guide.md#1` (9.057, ✅) | `hoi_an_guide.md#1` (0.033, ✅) | `hoi_an_guide.md#1` (0.646, ✅) | `hoi_an_guide.md (21:30)` |
 
-**Tổng hợp chỉ số:**
+**Tổng hợp chỉ số** *(lưu ý phương pháp: mỗi truy vấn chỉ có **1 chunk đích duy nhất**, nên trần lý thuyết là `Precision@3 <= 1/3 ≈ 0.333` — cần đọc kèm `Hit@1`, `Recall@3` và `MRR`)*:
 
-| Phương pháp | Hit@1 | Precision@3 | Recall@3 |
-| --- | --- | --- | --- |
-| `dense` (ZvecStore cosine) | 3/5 | 0.267 | 0.800 |
-| `bm25` (Lucene IDF) | 4/5 | 0.333 | 1.000 |
-| `rrf` (`k=60`) | 4/5 | 0.333 | 1.000 |
-| **`hybrid` (`alpha=0.7`)** | **4/5** | **0.333** | **1.000** |
+| Phương pháp | Hit@1 | Precision@3 | Recall@3 | MRR |
+| --- | --- | --- | --- | --- |
+| `dense` (ZvecStore cosine) | 4/7 | 0.286 | 0.857 | 0.743 |
+| `bm25` (Lucene IDF) | 5/7 | 0.333 | 1.000 | 0.857 |
+| `rrf` (`k=60`) | 6/7 | 0.333 | 1.000 | 0.929 |
+| **`hybrid` (`alpha=0.7`, union)** | **6/7** | **0.333** | **1.000** | **0.929** |
 
-**Hai phát hiện thực nghiệm đáng giá:**
+**Ba phát hiện thực nghiệm đáng giá:**
 
-1. **Dense-only thua trên truy vấn có mã thực thể:** Với câu `"Giá vé khứ hồi tàu lửa Đà Lạt đi Trại Mát DL-TR-07"`, embedding `MiniLM-L12-v2` xếp nhầm `transport_rules_2026.md#1` (`0.712`) lên hạng 1 (vì chứa *"tàu hỏa mô phỏng"*, *"Đà Lạt"*, *"giá vé"*), đẩy `da_lat_guide.md#0` (`0.544`) xuống hạng 2. `hybrid_rerank(alpha=0.7)` lập tức đảo `da_lat_guide.md#0` lên hạng 1 (`0.681` so với `0.550`).
-2. **Hạn chế cắt giữa câu của `ApproxTokenChunker`:** Ở truy vấn #5 (*"nhà gỗ yên tĩnh giữa rừng thông tự nhận phòng và trả phòng muộn"*), cả 4 phương pháp đều xếp `da_lat_guide.md#2` lên #1 dù mã `DOC-SACH-3N2D` nằm ở `da_lat_guide.md#3` — vì `len(utf8_bytes) // 4` cắt ngay giữa mục Villa Thông Xanh! Chế độ mở rộng ngữ cảnh `expand_chunk_neighbors(window=1)` quanh `da_lat_guide.md#0` trả về `[('da_lat_guide.md', 0, 693), ('da_lat_guide.md', 1, 688), ('da_lat_guide.md', 2, 722)]` — chứng minh thực tế vì sao **đọc mở rộng chunk lân cận** là thiết yếu khi dùng chunker theo token xấp xỉ.
+1. **Dense-only trượt mã thực thể, BM25 trượt câu paraphrase:** Với mã `DL-TR-07` (truy vấn #1), `dense` xếp nhầm `transport_rules_2026.md#1` (`0.712`) lên hạng 1 còn `bm25` tìm đúng `da_lat_guide.md#0`. Ngược lại ở truy vấn #6 (*"hủy chỗ sát ngày khởi hành bị phạt bao nhiêu phần trăm"* — ít trùng từ với *"hoàn hoặc đổi vé... chịu phí 15%"*), `dense` xếp đúng `transport_rules_2026.md#1` (`0.388`) còn `bm25` trượt sang `hoi_an_guide.md#0`. Hợp nhất **union dense top-K ∪ BM25 top-K** giúp cả `rrf` lẫn `hybrid` vượt **cả hai nhánh đơn lẻ** (`Hit@1`: `4/7` & `5/7` → **`6/7`**, `MRR`: `0.743` & `0.857` → **`0.929`**). *(Trong tool `search_guides_hybrid` của Travel Assistant v4, khi truy vấn có mã thực thể tường minh như `DL-TR-07`, `alpha` tự hạ tối đa về `0.5` để ứng viên chỉ khớp BM25 vẫn được kéo vào top-K kể cả khi nhánh dense bỏ sót hoàn toàn.)*
+2. **Đánh giá đơn từ khóa và ranh giới cắt của `ApproxTokenChunker` ở truy vấn #5:** Cả 4 phương pháp đều xếp `da_lat_guide.md#2` (chứa *"nhà gỗ giữa đồi thông"*, *self check-in*) lên #1 dù phép chấm đơn từ khóa chỉ khớp mã `DOC-SACH-3N2D` nằm ngay ở `da_lat_guide.md#3` — vừa phản ánh hạn chế cắt giữa mục của `len(utf8_bytes) // 4`, vừa nhắc rằng chỉ tiêu *single-keyword exact match* chấm trượt một chunk đúng chủ đề nhưng nằm khác mảnh cắt. `expand_chunk_neighbors(window=1)` quanh `da_lat_guide.md#0` trả về `[('da_lat_guide.md', 0, 693), ('da_lat_guide.md', 1, 688), ('da_lat_guide.md', 2, 722)]` — chứng minh vì sao **đọc mở rộng chunk lân cận** là thiết yếu.
+3. **Đồng nhất giá tham khảo *Villa Thông Xanh* với Chương 3:** `da_lat_guide.md` đã ghi chú rõ mức `680.000 VND/đêm` ở Chương 3 là mùa thấp điểm/giữa tuần, còn `1.150.000 VND/đêm` ở Chương 4 là cao điểm cuối tuần (đều là dữ liệu mô phỏng học tập).
 
 ### 5.2. Live 1: Không RAG vs `RAGMiddleware` (agentic + `ZvecStore`)
 
@@ -405,7 +408,7 @@ Toàn bộ số liệu dưới đây được trích trực tiếp từ lần ch
   - [Khách sạn yên tĩnh để đọc sách](user_hotel_preference.md) — Trước khi gợi ý chỗ ở, đọc file này: ưu tiên khách sạn yên tĩnh, có không gian đọc sách.
   ```
 - **Phiên 1 (khai báo):** `turns=5 | tools=['Write', 'Write', 'Write', 'Read', 'Write'] | input=26302 | output=1516 | cache_hit=18432 (70.1%) | elapsed=9117.5 ms` — tự tạo 2 tệp chủ đề có frontmatter `type: user`, rồi cập nhật `MEMORY.md` với mô tả dạng *điều kiện kích hoạt* (*"Trước khi gợi ý..."*).
-- **Phiên 2 (Agent mới, KHÔNG nhắc lại sở thích):** `turns=2 | tools=['Read', 'Read'] | input=9515 | output=930 | cache_hit=8576 (90.1%) | elapsed=5294.1 ms` — ngay khi đọc `MEMORY.md` trong system prompt, Agent mới tự gọi `Read` 2 lần để mở hai tệp chi tiết, gợi ý *lẩu gà lá é / bánh ướt lòng gà / gà nướng cơm lam* kèm cảnh báo **mắm ruốc/mắm nêm**, và đề xuất homestay ngoại ô/khách sạn boutique có góc đọc sách! *(Quan sát thực tế thêm: `max_tokens=800` làm cụt nhẹ dòng cuối `"phố đi bộ Nguyễn Th"` ở Phiên 2 — bài học cân chỉnh `max_tokens` khi câu trả lời dài.)*
+- **Phiên 2 (Agent mới, KHÔNG nhắc lại sở thích):** `turns=2 | tools=['Read', 'Read'] | input=9515 | output=930 | cache_hit=8576 (90.1%) | elapsed=5294.1 ms` — ngay khi đọc `MEMORY.md` trong system prompt, Agent mới tự gọi `Read` 2 lần để mở hai tệp chi tiết, gợi ý *lẩu gà lá é / bánh ướt lòng gà / gà nướng cơm lam* kèm cảnh báo **mắm ruốc/mắm nêm**, và đề xuất homestay ngoại ô/khách sạn boutique có góc đọc sách! *(Quan sát thực tế ở lần chạy trước: `max_tokens=800` làm cụt nhẹ dòng cuối `"phố đi bộ Nguyễn Th"` ở Phiên 2 — mã nguồn `lab4_3_cross_session_memory.py` hiện đã tăng lên `max_tokens=1500`.)*
 
 ---
 
@@ -428,7 +431,7 @@ Kế thừa bảng 4-1 của `how-agentic` (mục 4.5.3): trước khi sửa pro
 - [ ] **Giữ cùng một embedding model & dimension** giữa lúc index và truy vấn; thay đổi model bắt buộc tạo lại collection.
 - [ ] **Lưu `SHA-256` nguồn + `metadata_filter` đa tenant** (dùng `metadata_filter={"tenant_id": ...}` của `KnowledgeBase` để cô lập cứng ở cả `insert`/`search`/`delete`/`list`).
 - [ ] **Kết hợp dense + BM25/mã thực thể + mở rộng chunk lân cận** cho văn bản tiếng Việt kỹ thuật hoặc chính sách có điều kiện rải qua nhiều đoạn.
-- [ ] **Luôn đặt `is_read_only=True` trên tool chỉ đọc** (`FunctionTool`) và giới hạn `working_directories` (dạng `dict[str, AdditionalWorkingDirectory]`) cho `Write` thay vì mở `PermissionMode.BYPASS`.
+- [ ] **Đặt `is_read_only=True` trên tool chỉ đọc thuần (không chạm filesystem tự do)** (`FunctionTool`), nhưng **tuyệt đối không** dùng `Read()`/`Write()` trần với `PermissionMode.ACCEPT_EDITS` cho file-based memory (luôn bọc `JailedMemoryRead`/`JailedMemoryWrite` kiểm tra `is_relative_to(memory_dir)` hoặc dùng sandbox workspace, và không auto-allow ghi SQLite vào trường nhạy cảm như `dietary_allergy` ở production).
 - [ ] **Ghi dữ liệu runtime vào thư mục gitignored** (`outputs/`), tách hẳn khỏi `data/` nguồn.
 - [ ] **Đặt `max_tokens` đủ rộng** cho lượt trả lời tổng hợp có trích dẫn và giải thích ràng buộc dị ứng (tránh bị cắt cụt câu cuối như `max_tokens=800` ở Live 3 Phiên 2).
 
@@ -449,7 +452,7 @@ Kế thừa bảng 4-1 của `how-agentic` (mục 4.5.3): trước khi sửa pro
 
 1. **RAG, Memory và Context (`C_t`)** là ba lớp tách biệt: RAG lấy dữ kiện khách quan có nguồn/phiên bản, Memory giữ ràng buộc cá nhân có phạm vi/hiệu lực, Context lắp cả hai vào lượt gọi LLM.
 2. **`ZvecStore` + `LocalEmbeddingModel`** cho phép chạy vector search cục bộ không server, không cần API key embedding ngoài, với record ID tất định (`sha256(doc_id\0chunk_index)`) và pre-filter metadata dạng inverted index.
-3. **Hybrid Retrieval (`dense + BM25 + entity code`)** sửa trực tiếp lỗi trượt mã định danh (`DL-TR-07`) của dense-only (`Hit@1`: `3/5 → 4/5`, `Recall@3`: `0.800 → 1.000`).
+3. **Hybrid Retrieval (`union dense + BM25 + entity code`)** vượt cả nhánh dense-only lẫn BM25-only trên bộ 7 truy vấn Lab 4-1 (`Hit@1`: `4/7` & `5/7` → **`6/7`**, `MRR`: `0.743` & `0.857` → **`0.929`**, `Recall@3`: `0.857 → 1.000`).
 4. **Context expansion (`list_chunks`) + SHA-256** vá lại chỗ đứt gãy của `ApproxTokenChunker` và phát hiện ngay tài liệu đã đổi so với index.
 5. **Grounding & Abstention** phải được kiểm chứng bằng cả kịch bản *có dữ liệu nội bộ* (so với baseline không RAG) lẫn *thiếu dữ liệu thời gian thực* (không được bịa số phút chờ hay số cổng an ninh).
 6. **Cross-Session Memory có 2 mức rõ ràng ở Ch 4:** SQLite revisioned (`PreferenceMemoryStore` với khóa lạc quan, `effective_at`, `retracted`) và Markdown tự trị (`AgenticMemoryMiddleware` với `MEMORY.md` + `Read`/`Write` khóa quyền theo thư mục).

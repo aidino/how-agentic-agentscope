@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sqlite3
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
@@ -23,13 +24,14 @@ from agentscope.model import ChatModelBase
 from agentscope.permission import (
     PermissionBehavior,
     PermissionContext,
+    PermissionDecision,
     PermissionMode,
     PermissionRule,
 )
 from agentscope.permission._context import AdditionalWorkingDirectory
 from agentscope.rag import KnowledgeBase
 from agentscope.state import AgentState
-from agentscope.tool import FunctionTool, Read, ToolBase, ToolChunk, Toolkit, Write
+from agentscope.tool import FunctionTool, LocalBackend, Read, ToolBase, ToolChunk, Toolkit, Write
 from agentscope.workspace import LocalWorkspace
 
 from chapter04.travel_assistant.rag_setup import (
@@ -37,7 +39,7 @@ from chapter04.travel_assistant.rag_setup import (
     DEFAULT_OUTPUTS_DIR,
     DEFAULT_ZVEC_DB_DIR,
     build_travel_knowledge_base,
-    expand_chunk_neighbors,
+    hybrid_search_union,
     verify_source_version,
 )
 from shared.config import create_deepseek_model
@@ -48,14 +50,156 @@ DEFAULT_MEMORY_DIR = DEFAULT_OUTPUTS_DIR / "memory"
 DEFAULT_PREFS_DB_PATH = DEFAULT_OUTPUTS_DIR / "preferences.db"
 DEFAULT_WORKSPACE_DIR = DEFAULT_OUTPUTS_DIR / "workspace"
 
-SYSTEM_PROMPT_V4 = """Bạn là Travel Assistant (bản hoàn chỉnh Phần 1) hỗ trợ lập kế hoạch du lịch Việt Nam.
+
+def build_system_prompt_v4(rag_mode: Literal["agentic", "static"] = "agentic") -> str:
+    """Tạo system prompt tương thích đúng với chế độ RAG (``agentic`` vs ``static``)."""
+    if rag_mode == "static":
+        grounding_rule = (
+            "1. **Trả lời có căn cứ (Grounding):** Với mọi giá vé, giờ mở cửa, mã tuyến và quy định nội bộ, "
+            "hãy căn cứ chặt chẽ vào ngữ cảnh tri thức được chèn sẵn trong thẻ `<system-reminder>` ở đầu lượt "
+            "(chế độ static RAG không gắn công cụ tìm kiếm riêng) và luôn trích dẫn tên tệp nguồn "
+            "(ví dụ: `[source: da_lat_guide.md]`)."
+        )
+    else:
+        grounding_rule = (
+            "1. **Trả lời có căn cứ (Grounding):** Với mọi giá vé, giờ mở cửa, mã tuyến và quy định nội bộ, "
+            "hãy gọi `search_knowledge` (dense RAG) hoặc `search_guides_hybrid` (union dense + BM25, ưu tiên "
+            "khi có mã như `DL-TR-07`, `HUE-KD-02`, `DOC-SACH-3N2D`), dùng `read_source_chunks` nếu đoạn bị cắt "
+            "ngang, và luôn trích dẫn tên tệp nguồn (ví dụ: `[source: da_lat_guide.md]`)."
+        )
+    return f"""Bạn là Travel Assistant (bản hoàn chỉnh Phần 1) hỗ trợ lập kế hoạch du lịch Việt Nam.
 
 Nguyên tắc bắt buộc:
-1. **Trả lời có căn cứ (Grounding):** Với mọi giá vé, giờ mở cửa, mã tuyến và quy định nội bộ, hãy gọi công cụ tra cứu kho tri thức trước khi kết luận và luôn trích dẫn tên tệp nguồn (ví dụ: `[source: da_lat_guide.md]`).
+{grounding_rule}
 2. **Thành thật khi thiếu dữ liệu (Abstention):** Nếu tài liệu không ghi rõ thông tin (đặc biệt là thời gian chờ thực tế ngày mai, cổng kiểm soát đang mở, thời tiết trực tiếp hoặc quy định chưa nêu), hãy nói rõ "tài liệu hiện có không cung cấp thông tin này" — tuyệt đối không bịa con số.
-3. **Ký ức sở thích xuyên phiên:** Tôn trọng nghiêm ngặt mọi sở thích/dị ứng/yêu cầu lưu trú đã được lưu từ các phiên trước (ví dụ dị ứng hải sản, ưu tiên nơi yên tĩnh). Khi người dùng yêu cầu ghi nhớ sở thích mới, hãy lưu ngay bằng công cụ ký ức được cấp.
+3. **Ký ức sở thích xuyên phiên:** Tôn trọng nghiêm ngặt mọi sở thích/dị ứng/yêu cầu lưu trú đã được lưu từ các phiên trước (ví dụ dị ứng hải sản, ưu tiên nơi yên tĩnh). Khi người dùng yêu cầu ghi nhớ hoặc hủy sở thích, hãy gọi ngay công cụ ký ức được cấp.
 4. **Dữ liệu mô phỏng:** Ghi chú ngắn gọn rằng số liệu trong cẩm nang là dữ liệu mô phỏng học tập và cần xác nhận lại trước khi khởi hành.
 5. Không tuyên bố đã đặt phòng, đặt xe hay mua vé thành công."""
+
+
+SYSTEM_PROMPT_V4 = build_system_prompt_v4("agentic")
+
+
+def _is_path_inside_dir(file_path: Any, allowed_dir: Path) -> bool:
+    """Chỉ cho phép đường dẫn tuyệt đối sau khi ``resolve()`` vẫn nằm trong ``allowed_dir``."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        return False
+    expanded = os.path.expanduser(file_path)
+    if not os.path.isabs(expanded):
+        return False
+    resolved_root = allowed_dir.resolve()
+    resolved_target = Path(expanded).resolve()
+    return resolved_target.is_relative_to(resolved_root)
+
+
+class JailedMemoryRead(Read):
+    """Bản ``Read`` bị khóa cứng trong ``memory_dir`` (chặn Step 3 fast-path đọc `.env`/repo)."""
+
+    # Tắt cờ tĩnh để PermissionEngine không tự ALLOW ở Step 3 trước khi gọi check_permissions().
+    is_read_only: bool = False
+
+    def __init__(self, allowed_dir: Path, **kwargs: Any) -> None:
+        self._allowed_dir = Path(allowed_dir).resolve()
+        kwargs.setdefault("backend", LocalBackend(workdir=str(self._allowed_dir)))
+        super().__init__(**kwargs)
+
+    async def check_read_only(self, tool_input: dict[str, Any]) -> bool:
+        return _is_path_inside_dir(tool_input.get("file_path"), self._allowed_dir)
+
+    async def check_permissions(
+        self,
+        tool_input: dict[str, Any],
+        context: PermissionContext,
+    ) -> PermissionDecision:
+        file_path = tool_input.get("file_path", "")
+        if not _is_path_inside_dir(file_path, self._allowed_dir):
+            return PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"Permission denied: Read ngoài memory_dir bị chặn ({file_path})",
+                decision_reason="Path escapes jailed memory_dir",
+            )
+        return PermissionDecision(
+            behavior=PermissionBehavior.ALLOW,
+            message=f"Permission granted for reading memory file {file_path}",
+            decision_reason="File is inside jailed memory_dir",
+        )
+
+    async def call(  # type: ignore[override]
+        self,
+        file_path: str,
+        offset: int = 1,
+        limit: int = 2000,
+        pages: str | None = None,
+        _agent_state: AgentState | None = None,
+    ) -> ToolChunk:
+        if not _is_path_inside_dir(file_path, self._allowed_dir):
+            return ToolChunk(
+                content=[
+                    TextBlock(
+                        text=f"Error: Read ngoài thư mục bộ nhớ bị chặn: {file_path}",
+                    )
+                ],
+                state=ToolResultState.ERROR,
+                is_last=True,
+            )
+        return await super().call(
+            file_path=file_path,
+            offset=offset,
+            limit=limit,
+            pages=pages,
+            _agent_state=_agent_state,
+        )
+
+
+class JailedMemoryWrite(Write):
+    """Bản ``Write`` bị khóa cứng trong ``memory_dir`` (chặn lỗ hổng ``ACCEPT_EDITS`` cho phép ghi `os.getcwd()`)."""
+
+    def __init__(self, allowed_dir: Path, **kwargs: Any) -> None:
+        self._allowed_dir = Path(allowed_dir).resolve()
+        kwargs.setdefault("backend", LocalBackend(workdir=str(self._allowed_dir)))
+        super().__init__(**kwargs)
+
+    async def check_permissions(
+        self,
+        tool_input: dict[str, Any],
+        context: PermissionContext,
+    ) -> PermissionDecision:
+        file_path = tool_input.get("file_path", "")
+        if not _is_path_inside_dir(file_path, self._allowed_dir):
+            return PermissionDecision(
+                behavior=PermissionBehavior.DENY,
+                message=f"Permission denied: Write ngoài memory_dir bị chặn ({file_path})",
+                decision_reason="Path escapes jailed memory_dir",
+            )
+        return await super().check_permissions(tool_input, context)
+
+    async def call(  # type: ignore[override]
+        self,
+        file_path: str,
+        content: str,
+        _agent_state: AgentState | None = None,
+    ) -> ToolChunk:
+        if not _is_path_inside_dir(file_path, self._allowed_dir):
+            return ToolChunk(
+                content=[
+                    TextBlock(
+                        text=f"Error: Write ngoài thư mục bộ nhớ bị chặn: {file_path}",
+                    )
+                ],
+                state=ToolResultState.ERROR,
+                is_last=True,
+            )
+        return await super().call(
+            file_path=file_path,
+            content=content,
+            _agent_state=_agent_state,
+        )
+
+
+def _escape_untrusted_text(text: str) -> str:
+    """Loại bỏ ký tự xuống dòng và thoát dấu thẻ ``<``/``>`` để tránh thoát khỏi ``<system-reminder>``."""
+    single_line = text.replace("\r", " ").replace("\n", " ")
+    return single_line.replace("<", "&lt;").replace(">", "&gt;")
 
 
 class RevisionConflict(RuntimeError):
@@ -321,12 +465,20 @@ class PreferenceMemoryStore:
             f"(scope: user_id={user_id}, task_id={task_id})",
         ]
         for field, rec in prefs.items():
+            safe_field = _escape_untrusted_text(field)
             if rec.retracted:
                 lines.append(
-                    f"- `{field}`: [ĐÃ RÚT LẠI ở rev {rec.revision}] — không áp dụng ràng buộc cũ này nữa."
+                    f"- `{safe_field}`: [ĐÃ RÚT LẠI ở rev {rec.revision}] — không áp dụng ràng buộc cũ này nữa."
                 )
             else:
-                lines.append(f"- `{field}`: {rec.value} (nguồn: \"{rec.source}\", rev {rec.revision})")
+                safe_val = _escape_untrusted_text(str(rec.value))
+                safe_source = json.dumps(
+                    _escape_untrusted_text(rec.source),
+                    ensure_ascii=False,
+                )
+                lines.append(
+                    f"- `{safe_field}`: {safe_val} (nguồn: {safe_source}, rev {rec.revision})"
+                )
         return "\n".join(lines)
 
 
@@ -353,25 +505,111 @@ class PreferenceMemoryMiddleware(MiddlewareBase):
             field: str,
             value: str,
             source: str,
+            expected_revision: int | None = None,
+            effective_at: str | None = None,
         ) -> ToolChunk:
             """Lưu một sở thích hoặc ràng buộc du lịch xuyên phiên cho người dùng hiện tại.
 
             Args:
                 field: Tên ngắn gọn của trường sở thích (vd `dietary_allergy`, `lodging_style`, `walk_km_per_day`).
-                value: Giá trị cần lưu (vd `"dị ứng hải sản"`, `"khách sạn yên tĩnh"`).
-                source: Câu nguyên văn từ người dùng làm căn cứ xác nhận.
+                value: Giá trị cần lưu (không rỗng, vd `"dị ứng hải sản"`, `"khách sạn yên tĩnh"`).
+                source: Câu nguyên văn từ người dùng làm căn cứ xác nhận (không rỗng).
+                expected_revision: Tùy chọn khóa lạc quan — revision hiện tại mong đợi trong DB.
+                effective_at: Tùy chọn mốc thời gian hiệu lực chuẩn ISO-8601 (vd `"2026-12-02T09:00:00+00:00"`).
             """
-            rev = store.save_preference(
-                user_id=user_id,
-                task_id=task_id,
-                field=field,
-                value=value,
-                source=source,
-            )
+            clean_field = field.strip() if isinstance(field, str) else ""
+            clean_value = value.strip() if isinstance(value, str) else ""
+            clean_source = source.strip() if isinstance(source, str) else ""
+            if not clean_field or not clean_value or not clean_source:
+                return ToolChunk(
+                    content=[
+                        TextBlock(
+                            text="Error: `field`, `value` và `source` đều phải là chuỗi không rỗng."
+                        )
+                    ],
+                    state=ToolResultState.ERROR,
+                    is_last=True,
+                )
+            eff_dt: datetime | None = None
+            if effective_at is not None and effective_at.strip():
+                try:
+                    eff_dt = datetime.fromisoformat(effective_at.strip())
+                except ValueError:
+                    return ToolChunk(
+                        content=[
+                            TextBlock(
+                                text=f"Error: `effective_at` không phải định dạng ISO-8601 hợp lệ: {effective_at!r}"
+                            )
+                        ],
+                        state=ToolResultState.ERROR,
+                        is_last=True,
+                    )
+            try:
+                rev = store.save_preference(
+                    user_id=user_id,
+                    task_id=task_id,
+                    field=clean_field,
+                    value=clean_value,
+                    source=clean_source,
+                    expected_revision=expected_revision,
+                    effective_at=eff_dt,
+                )
+            except RevisionConflict as exc:
+                return ToolChunk(
+                    content=[TextBlock(text=f"Error: {exc}")],
+                    state=ToolResultState.ERROR,
+                    is_last=True,
+                )
             return ToolChunk(
                 content=[
                     TextBlock(
-                        text=f"Đã lưu sở thích `{field}` = {value!r} (rev {rev}) cho ({user_id}, {task_id})."
+                        text=f"Đã lưu sở thích `{clean_field}` = {clean_value!r} (rev {rev}) cho ({user_id}, {task_id})."
+                    )
+                ],
+                state=ToolResultState.SUCCESS,
+                is_last=True,
+            )
+
+        async def retract_travel_preference(
+            field: str,
+            source: str,
+            expected_revision: int | None = None,
+        ) -> ToolChunk:
+            """Rút lại một sở thích đã lưu trước đó (append `value=None, retracted=1`, không xóa lịch sử).
+
+            Args:
+                field: Tên trường sở thích cần rút lại (không rỗng).
+                source: Câu xác nhận từ người dùng về việc hủy sở thích (không rỗng).
+                expected_revision: Tùy chọn khóa lạc quan — revision hiện tại mong đợi trong DB.
+            """
+            clean_field = field.strip() if isinstance(field, str) else ""
+            clean_source = source.strip() if isinstance(source, str) else ""
+            if not clean_field or not clean_source:
+                return ToolChunk(
+                    content=[
+                        TextBlock(text="Error: `field` và `source` đều phải là chuỗi không rỗng.")
+                    ],
+                    state=ToolResultState.ERROR,
+                    is_last=True,
+                )
+            try:
+                rev = store.retract_preference(
+                    user_id=user_id,
+                    task_id=task_id,
+                    field=clean_field,
+                    source=clean_source,
+                    expected_revision=expected_revision,
+                )
+            except RevisionConflict as exc:
+                return ToolChunk(
+                    content=[TextBlock(text=f"Error: {exc}")],
+                    state=ToolResultState.ERROR,
+                    is_last=True,
+                )
+            return ToolChunk(
+                content=[
+                    TextBlock(
+                        text=f"Đã rút lại sở thích `{clean_field}` (rev {rev}) cho ({user_id}, {task_id})."
                     )
                 ],
                 state=ToolResultState.SUCCESS,
@@ -389,6 +627,7 @@ class PreferenceMemoryMiddleware(MiddlewareBase):
 
         return [
             FunctionTool(save_travel_preference, is_read_only=False),
+            FunctionTool(retract_travel_preference, is_read_only=False),
             FunctionTool(read_travel_preferences, is_read_only=True),
         ]
 
@@ -431,6 +670,24 @@ def calculate_budget(
     max_budget_vnd: int = 4_500_000,
 ) -> ToolChunk:
     """Tính tổng chi phí dự kiến và kiểm tra mức chênh so với ngân sách tối đa."""
+    fields = {
+        "lodging_vnd": lodging_vnd,
+        "food_vnd": food_vnd,
+        "transport_vnd": transport_vnd,
+        "tickets_vnd": tickets_vnd,
+        "max_budget_vnd": max_budget_vnd,
+    }
+    negatives = [name for name, val in fields.items() if val < 0]
+    if negatives:
+        return ToolChunk(
+            content=[
+                TextBlock(
+                    text=f"Error: Các khoản chi phí và ngân sách không được âm: {', '.join(negatives)}."
+                )
+            ],
+            state=ToolResultState.ERROR,
+            is_last=True,
+        )
     total = lodging_vnd + food_vnd + transport_vnd + tickets_vnd
     remaining = max_budget_vnd - total
     status = "TRONG_NGAN_SACH" if remaining >= 0 else "VUOT_NGAN_SACH"
@@ -448,6 +705,55 @@ def calculate_budget(
         state=ToolResultState.SUCCESS,
         is_last=True,
     )
+
+
+def build_search_guides_hybrid_tool(
+    kb: KnowledgeBase,
+    *,
+    default_top_k: int = 4,
+    alpha: float = 0.7,
+) -> FunctionTool:
+    """Tạo tool tìm kiếm lai (union dense + BM25 + ``hybrid_rerank``) cho mã thực thể chính xác."""
+
+    async def search_guides_hybrid(query: str, top_k: int = default_top_k) -> ToolChunk:
+        """Tìm kiếm lai kết hợp vector (dense) và từ khóa/mã thực thể (BM25 union + hybrid rerank).
+
+        Ưu tiên dùng khi câu hỏi chứa mã tuyến/ưu đãi chính xác như `DL-TR-07`, `HUE-KD-02`,
+        `HA-PC-05`, `LK-BUS-01` hoặc `DOC-SACH-3N2D`.
+
+        Args:
+            query: Câu truy vấn tiếng Việt cần tìm trong kho cẩm nang.
+            top_k: Số lượng đoạn kết quả tối đa (giới hạn 1..10).
+        """
+        clean_query = query.strip() if isinstance(query, str) else ""
+        if not clean_query:
+            return ToolChunk(
+                content=[TextBlock(text="Error: `query` không được để trống.")],
+                state=ToolResultState.ERROR,
+                is_last=True,
+            )
+        bounded_k = max(1, min(top_k, 10))
+        hits = await hybrid_search_union(kb, clean_query, top_k=bounded_k, alpha=alpha)
+        if not hits:
+            return ToolChunk(
+                content=[TextBlock(text="Không tìm thấy đoạn tài liệu phù hợp.")],
+                state=ToolResultState.SUCCESS,
+                is_last=True,
+            )
+        lines: list[str] = []
+        for rank, hit in enumerate(hits, start=1):
+            body = hit.chunk.content.text if isinstance(hit.chunk.content, TextBlock) else ""
+            lines.append(
+                f"{rank}. [source: {hit.chunk.source} doc_id={hit.document_id} "
+                f"chunk={hit.chunk.chunk_index} hybrid_score={hit.score:.3f}]\n{body}"
+            )
+        return ToolChunk(
+            content=[TextBlock(text="\n\n".join(lines))],
+            state=ToolResultState.SUCCESS,
+            is_last=True,
+        )
+
+    return FunctionTool(search_guides_hybrid, is_read_only=True)
 
 
 def build_read_source_chunks_tool(kb: KnowledgeBase, docs_dir: Path) -> FunctionTool:
@@ -527,20 +833,30 @@ async def build_travel_assistant_v4(
         build_read_source_chunks_tool(kb, docs_dir),
         *(await rag_mw.list_tools()),
     ]
+    if rag_mode == "agentic":
+        tools.append(build_search_guides_hybrid_tool(kb, default_top_k=rag_top_k))
+    resolved_mem_dir = memory_dir.resolve()
     if memory_backend == "sqlite":
         store = PreferenceMemoryStore(prefs_db_path)
         memory_mw = PreferenceMemoryMiddleware(store, user_id=user_id, task_id=task_id)
         tools.extend(await memory_mw.list_tools())
     else:
-        memory_dir.mkdir(parents=True, exist_ok=True)
+        resolved_mem_dir.mkdir(parents=True, exist_ok=True)
+        mem_backend = LocalBackend(workdir=str(resolved_mem_dir))
         memory_mw = AgenticMemoryMiddleware(
-            workdir=str(memory_dir.parent),
-            memory_dir=memory_dir.name,
+            workdir=str(resolved_mem_dir.parent),
+            memory_dir=resolved_mem_dir.name,
             parameters=AgenticMemoryMiddleware.Parameters(
                 retrieval_async=False,
             ),
+            backend=mem_backend,
         )
-        tools.extend([Read(), Write()])
+        tools.extend(
+            [
+                JailedMemoryRead(resolved_mem_dir, backend=mem_backend),
+                JailedMemoryWrite(resolved_mem_dir, backend=mem_backend),
+            ]
+        )
 
     workspace_dir.mkdir(parents=True, exist_ok=True)
     offloader = LocalWorkspace(workdir=str(workspace_dir))
@@ -548,7 +864,8 @@ async def build_travel_assistant_v4(
     if session_id:
         state_kwargs["session_id"] = session_id
     if memory_backend == "sqlite":
-        # Cho phép tool ghi SQLite đã khóa cứng (user_id, task_id) chạy không dừng ASK dưới PermissionMode.DEFAULT.
+        # Cho phép tool ghi SQLite đã khóa cứng (user_id, task_id) chạy không dừng ASK ở lab headless.
+        # CẢNH BÁO PRODUCTION: Không auto-allow ghi các trường nhạy cảm (vd `dietary_allergy`) nếu chưa xác nhận!
         state_kwargs["permission_context"] = PermissionContext(
             mode=PermissionMode.DEFAULT,
             allow_rules={
@@ -560,11 +877,20 @@ async def build_travel_assistant_v4(
                         source="session",
                     ),
                 ],
+                "retract_travel_preference": [
+                    PermissionRule(
+                        tool_name="retract_travel_preference",
+                        rule_content=None,
+                        behavior=PermissionBehavior.ALLOW,
+                        source="session",
+                    ),
+                ],
             },
         )
     else:
-        # Cho phép công cụ Write ghi tệp bộ nhớ Markdown chỉ trong phạm vi `memory_dir`.
-        mem_key = str(memory_dir.resolve())
+        # JailedMemoryRead/Write khóa cứng mọi đường dẫn vào `resolved_mem_dir`;
+        # ACCEPT_EDITS chỉ tự duyệt Write hợp lệ bên trong jail này (không tin `os.getcwd()`).
+        mem_key = str(resolved_mem_dir)
         state_kwargs["permission_context"] = PermissionContext(
             mode=PermissionMode.ACCEPT_EDITS,
             working_directories={
@@ -575,7 +901,7 @@ async def build_travel_assistant_v4(
 
     agent = Agent(
         name="travel-assistant-v4",
-        system_prompt=SYSTEM_PROMPT_V4,
+        system_prompt=build_system_prompt_v4(rag_mode),
         model=resolved_model,
         toolkit=Toolkit(tools=tools),
         middlewares=[rag_mw, memory_mw],
@@ -597,6 +923,7 @@ async def _run_cli(args: argparse.Namespace) -> None:
         docs_dir=Path(args.docs_dir),
         db_dir=Path(args.db_dir),
         embedding_model=emb,
+        reset=not args.no_reset,
     )
     try:
         agent, _, _ = await build_travel_assistant_v4(
@@ -627,6 +954,7 @@ def main() -> None:
     )
     parser.add_argument("--docs-dir", default=str(DEFAULT_GUIDES_DIR), help="Thư mục chứa cẩm nang Markdown.")
     parser.add_argument("--db-dir", default=str(DEFAULT_ZVEC_DB_DIR), help="Thư mục ZvecStore (mặc định outputs/zvec_db).")
+    parser.add_argument("--no-reset", action="store_true", help="Giữ lại collection ZvecStore hiện có thay vì xóa và index lại.")
     parser.add_argument("--rag-mode", choices=["agentic", "static"], default="agentic", help="Chế độ RAGMiddleware.")
     parser.add_argument("--memory-backend", choices=["sqlite", "agentic"], default="sqlite", help="Backend ký ức xuyên phiên.")
     parser.add_argument("--prefs-db", default=str(DEFAULT_PREFS_DB_PATH), help="Tệp SQLite sở thích.")

@@ -108,25 +108,54 @@ def _chunk_text(result: VectorSearchResult) -> str:
     return content.text if isinstance(content, TextBlock) else ""
 
 
+def merge_candidate_union(
+    dense_results: Sequence[VectorSearchResult],
+    bm25_results: Sequence[VectorSearchResult],
+) -> list[VectorSearchResult]:
+    """Hợp nhất ứng viên (union) từ nhánh dense và nhánh BM25 theo ``(document_id, chunk_index)``.
+
+    Giữ nguyên điểm cosine thật của nhánh dense nếu ứng viên có mặt trong ``dense_results``;
+    các ứng viên chỉ có ở nhánh BM25 được gán ``score=0.0`` để không bịa điểm dense nhưng
+    vẫn đi qua bước tái xếp hạng từ vựng / mã thực thể.
+    """
+    merged: dict[tuple[str, int], VectorSearchResult] = {}
+    for result in dense_results:
+        key = (result.document_id, result.chunk.chunk_index)
+        existing = merged.get(key)
+        if existing is None or result.score > existing.score:
+            merged[key] = result
+    for result in bm25_results:
+        key = (result.document_id, result.chunk.chunk_index)
+        if key not in merged:
+            merged[key] = result.model_copy(update={"score": 0.0})
+    return list(merged.values())
+
+
 def hybrid_rerank_details(
     query: str,
     vector_results: list[VectorSearchResult],
     *,
     alpha: float = 0.7,
+    bm25_results: Sequence[VectorSearchResult] | None = None,
 ) -> list[dict[str, Any]]:
     """Chấm điểm chi tiết hybrid (dense + BM25 + khớp mã thực thể) để phục vụ lab và phân tích."""
     if not (0.0 <= alpha <= 1.0):
         raise ValueError(f"alpha phải nằm trong [0.0, 1.0], nhận được: {alpha}")
-    if not vector_results:
+    candidates = (
+        merge_candidate_union(vector_results, bm25_results)
+        if bm25_results is not None
+        else list(vector_results)
+    )
+    if not candidates:
         return []
 
-    texts = [_chunk_text(r) for r in vector_results]
+    texts = [_chunk_text(r) for r in candidates]
     bm25_raw = compute_bm25_scores(query, texts)
     max_bm25 = max(bm25_raw) if bm25_raw else 0.0
 
     entity_codes = extract_entity_codes(query)
     details: list[dict[str, Any]] = []
-    for result, text, bm25_val in zip(vector_results, texts, bm25_raw):
+    for result, text, bm25_val in zip(candidates, texts, bm25_raw):
         dense_clamped = max(0.0, min(1.0, float(result.score)))
         bm25_norm = (bm25_val / max_bm25) if max_bm25 > 0.0 else 0.0
 
@@ -161,13 +190,59 @@ def hybrid_rerank(
     vector_results: list[VectorSearchResult],
     *,
     alpha: float = 0.7,
+    bm25_results: Sequence[VectorSearchResult] | None = None,
 ) -> list[VectorSearchResult]:
     """Kết hợp dense score từ ZvecStore với lexical BM25/entity overlap.
 
     Công thức: ``score = alpha * dense_clamped + (1 - alpha) * lexical_norm``.
+    Khi truyền thêm ``bm25_results``, hàm lấy hợp (union) hai nhánh trước khi rerank.
     Không làm thay đổi danh sách đầu vào.
     """
-    return [item["result"] for item in hybrid_rerank_details(query, vector_results, alpha=alpha)]
+    return [
+        item["result"]
+        for item in hybrid_rerank_details(
+            query,
+            vector_results,
+            alpha=alpha,
+            bm25_results=bm25_results,
+        )
+    ]
+
+
+async def hybrid_search_union(
+    kb: KnowledgeBase,
+    query: str,
+    *,
+    top_k: int = 5,
+    candidate_k: int | None = None,
+    alpha: float = 0.7,
+) -> list[VectorSearchResult]:
+    """Tìm kiếm lai union (dense top-K ∪ BM25 top-K) rồi tái xếp hạng bằng ``hybrid_rerank``."""
+    pool_k = max(candidate_k or (top_k * 2), top_k)
+    dense_hits = await kb.search([query], top_k=pool_k)
+
+    all_chunks: list[tuple[str, Chunk]] = []
+    for doc in await kb.list_documents():
+        for ch in await kb.list_chunks(doc.document_id, offset=0, limit=200):
+            all_chunks.append((doc.document_id, ch))
+    if not all_chunks:
+        return dense_hits[:top_k]
+
+    all_texts = [
+        ch.content.text if isinstance(ch.content, TextBlock) else ""
+        for _, ch in all_chunks
+    ]
+    bm25_vals = compute_bm25_scores(query, all_texts)
+    bm25_ranked = [
+        VectorSearchResult(score=score, document_id=doc_id, chunk=ch)
+        for (doc_id, ch), score in zip(all_chunks, bm25_vals)
+        if score > 0.0
+    ]
+    bm25_ranked.sort(key=lambda r: r.score, reverse=True)
+    bm25_hits = bm25_ranked[:pool_k]
+
+    effective_alpha = min(alpha, 0.5) if extract_entity_codes(query) else alpha
+    return hybrid_rerank(query, dense_hits, alpha=effective_alpha, bm25_results=bm25_hits)[:top_k]
 
 
 def reciprocal_rank_fusion(
@@ -279,10 +354,13 @@ async def expand_chunk_neighbors(
 
 
 def verify_source_version(docs_dir: Path, chunk: Chunk) -> bool:
-    """So khớp SHA-256 trong metadata của chunk với tệp nguồn hiện tại trên đĩa."""
+    """So khớp SHA-256 trong metadata của chunk với tệp nguồn nằm trong ``docs_dir``."""
     expected = chunk.metadata.get("version")
-    source_path = docs_dir / chunk.source
-    if not expected or not source_path.is_file():
+    if not expected or not chunk.source:
+        return False
+    base_dir = docs_dir.resolve()
+    source_path = (base_dir / chunk.source).resolve()
+    if not source_path.is_relative_to(base_dir) or not source_path.is_file():
         return False
     actual = hashlib.sha256(source_path.read_bytes()).hexdigest()
     return actual == expected

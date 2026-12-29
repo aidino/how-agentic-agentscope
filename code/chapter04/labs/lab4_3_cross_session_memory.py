@@ -14,10 +14,12 @@ from agentscope.middleware import AgenticMemoryMiddleware
 from agentscope.permission import PermissionContext, PermissionMode
 from agentscope.permission._context import AdditionalWorkingDirectory
 from agentscope.state import AgentState
-from agentscope.tool import Read, Toolkit, Write
+from agentscope.tool import LocalBackend, Toolkit
 
 from chapter04.travel_assistant.main import (
     DEFAULT_OUTPUTS_DIR,
+    JailedMemoryRead,
+    JailedMemoryWrite,
     PreferenceMemoryStore,
     RevisionConflict,
 )
@@ -112,13 +114,17 @@ async def run_live_agentic_memory(workdir: Path | None = None) -> dict[str, obje
     memory_subdir = "Memory"
 
     def _build_session_agent(session_id: str) -> Agent:
+        resolved_mem_dir = (root / memory_subdir).resolve()
+        resolved_mem_dir.mkdir(parents=True, exist_ok=True)
+        mem_backend = LocalBackend(workdir=str(resolved_mem_dir))
         mem_mw = AgenticMemoryMiddleware(
-            workdir=str(root),
-            memory_dir=memory_subdir,
+            workdir=str(resolved_mem_dir.parent),
+            memory_dir=resolved_mem_dir.name,
             parameters=AgenticMemoryMiddleware.Parameters(
                 # Tắt async selector để việc đọc `MEMORY.md` qua system prompt mang tính quyết định
                 retrieval_async=False,
             ),
+            backend=mem_backend,
         )
         return Agent(
             name="travel-memory-agent",
@@ -131,17 +137,22 @@ async def run_live_agentic_memory(workdir: Path | None = None) -> dict[str, obje
                 model="deepseek-chat",
                 temperature=0.0,
                 thinking_enable=False,
-                max_tokens=800,
+                max_tokens=1500,
             ),
-            toolkit=Toolkit(tools=[Read(), Write()]),
+            toolkit=Toolkit(
+                tools=[
+                    JailedMemoryRead(resolved_mem_dir, backend=mem_backend),
+                    JailedMemoryWrite(resolved_mem_dir, backend=mem_backend),
+                ]
+            ),
             middlewares=[mem_mw],
             state=AgentState(
                 session_id=session_id,
                 permission_context=PermissionContext(
                     mode=PermissionMode.ACCEPT_EDITS,
                     working_directories={
-                        str((root / memory_subdir).resolve()): AdditionalWorkingDirectory(
-                            path=str((root / memory_subdir).resolve()),
+                        str(resolved_mem_dir): AdditionalWorkingDirectory(
+                            path=str(resolved_mem_dir),
                             source="session",
                         ),
                     },
