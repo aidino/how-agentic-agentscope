@@ -7,7 +7,16 @@ Nguyên tắc thiết kế (theo `how-agentic` Mục 7.4.3 & 7.5.3):
   khi điểm số ứng viên mới CAO HƠN NGẶT phiên bản đang kích hoạt.
 - `select_best()` luôn trả ứng viên đạt điểm cao nhất trong toàn kho.
 - `rollback(version_id)` đổi lại phiên bản kích hoạt cho các tác vụ tương lai mà không xóa
-  lịch sử ứng viên hay dữ liệu nghiệm thu đã xảy ra.
+  lịch sử ứng viên hay dữ liệu nghiệm thu đã xảy ra; đồng thời ghim `pinned_by_rollback=True`
+  để các ứng viên yếu hơn đỉnh lịch sử (vd: `v4=0.5` khi `v2=0.9` đã tồn tại) không tự động
+  được promote đè lên bản vừa rollback.
+
+Lưu ý production:
+- Triển khai hiện tại chỉ an toàn cho **đơn tiến trình** (chưa có file lock); hệ thống nhiều
+  worker cần khóa tệp (`flock`) hoặc giao dịch cơ sở dữ liệu.
+- Thay vì chỉ dùng một điểm số vô hướng (scalar averaging) dễ che lấp thoái hóa cục bộ, hệ
+  thống thật nên lưu **vector kiểm thử hồi quy đa tác vụ** và chặn promote nếu bất kỳ tác vụ
+  bắt buộc nào bị tụt điểm.
 """
 
 from __future__ import annotations
@@ -79,6 +88,7 @@ class CandidateArchive:
         self._records: dict[str, CandidateRecord] = {}
         self._order: list[str] = []
         self._active_version_id: str | None = None
+        self._pinned_by_rollback: bool = False
         self._history: list[dict[str, Any]] = []
         self._load()
 
@@ -102,11 +112,13 @@ class CandidateArchive:
             self._records[rec.version_id] = rec
             self._order.append(rec.version_id)
         self._active_version_id = raw.get("active_version_id")
+        self._pinned_by_rollback = bool(raw.get("pinned_by_rollback", False))
         self._history = list(raw.get("history", []))
 
     def _save(self) -> None:
         payload = {
             "active_version_id": self._active_version_id,
+            "pinned_by_rollback": self._pinned_by_rollback,
             "candidates": [self._records[vid].to_dict() for vid in self._order],
             "history": self._history,
         }
@@ -145,30 +157,62 @@ class CandidateArchive:
             metrics=dict(metrics or {}),
             created_at=now,
         )
-        self._records[vid] = rec
-        self._order.append(vid)
-        _atomic_write_text(self._artifacts_dir / f"{vid}.txt", artifact)
+        artifact_path = self._artifacts_dir / f"{vid}.txt"
+        # Ghi artifact ra đĩa TRƯỚC khi biến đổi bộ nhớ để lỗi I/O không làm bẩn state.
+        _atomic_write_text(artifact_path, artifact)
 
+        historical_best_score = (
+            max(r.score for r in self._records.values()) if self._records else None
+        )
+        prev_active = self._active_version_id
+        prev_pinned = self._pinned_by_rollback
         promoted = False
+        new_pinned = self._pinned_by_rollback
         if self._active_version_id is None:
-            self._active_version_id = vid
+            next_active = vid
             promoted = True
+            new_pinned = False
+        elif self._pinned_by_rollback:
+            if historical_best_score is not None and numeric_score > historical_best_score:
+                next_active = vid
+                promoted = True
+                new_pinned = False
+            else:
+                next_active = self._active_version_id
         else:
             current_active = self._records[self._active_version_id]
             if numeric_score > current_active.score:
-                self._active_version_id = vid
+                next_active = vid
                 promoted = True
+            else:
+                next_active = self._active_version_id
 
+        self._records[vid] = rec
+        self._order.append(vid)
+        self._active_version_id = next_active
+        self._pinned_by_rollback = new_pinned
         self._history.append(
             {
                 "event": "record_promoted" if promoted else "record_retained",
                 "version_id": vid,
                 "score": numeric_score,
                 "active_version_id": self._active_version_id,
+                "pinned_by_rollback": self._pinned_by_rollback,
                 "timestamp": now,
             }
         )
-        self._save()
+        try:
+            self._save()
+        except BaseException:
+            self._records.pop(vid, None)
+            if self._order and self._order[-1] == vid:
+                self._order.pop()
+            self._active_version_id = prev_active
+            self._pinned_by_rollback = prev_pinned
+            self._history.pop()
+            if artifact_path.exists():
+                artifact_path.unlink()
+            raise
         return rec
 
     def select_best(self) -> CandidateRecord:
@@ -195,20 +239,35 @@ class CandidateArchive:
         return [self._records[vid] for vid in self._order]
 
     def rollback(self, version_id: str) -> CandidateRecord:
-        """Chuyển lại phiên bản kích hoạt về một `version_id` cũ mà không xóa lịch sử."""
+        """Chuyển lại phiên bản kích hoạt về một `version_id` cũ và ghim chống auto-promote yếu hơn đỉnh."""
         if version_id not in self._records:
             raise KeyError(f"Không thể rollback về '{version_id}' vì chưa tồn tại trong archive.")
+        prev_active = self._active_version_id
+        prev_pinned = self._pinned_by_rollback
         self._active_version_id = version_id
+        self._pinned_by_rollback = True
         self._history.append(
             {
                 "event": "rollback",
                 "version_id": version_id,
                 "active_version_id": version_id,
+                "pinned_by_rollback": True,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         )
-        self._save()
+        try:
+            self._save()
+        except BaseException:
+            self._active_version_id = prev_active
+            self._pinned_by_rollback = prev_pinned
+            self._history.pop()
+            raise
         return self._records[version_id]
+
+    @property
+    def pinned_by_rollback(self) -> bool:
+        """True nếu phiên bản active đang được ghim bởi rollback (chặn promote bản yếu hơn đỉnh cũ)."""
+        return self._pinned_by_rollback
 
     @property
     def history(self) -> list[dict[str, Any]]:

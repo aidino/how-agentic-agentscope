@@ -14,10 +14,10 @@ code/chapter07/
 │   ├── __init__.py
 │   ├── candidate_archive.py     # CandidateArchive (append-only, anti-regression gate, rollback)
 │   ├── skill_evolver.py         # evolve_skill_from_failure(), hot-reload LocalSkillLoader & ReMe bridge
-│   ├── program_evolver.py       # BUGGY_CHECKER_CODE, AST guard, python -I verifier & OpenJudge scorer
+│   ├── program_evolver.py       # BUGGY_CHECKER_CODE, AST top-level guard, sanitized subprocess verifier & OpenJudge scorer
 │   └── main.py                  # CLI entry point (--mode skill|program|archive|all [--live])
 └── tests/
-    ├── test_ch07_offline.py     # 9 unit test xác định (0 LLM token)
+    ├── test_ch07_offline.py     # 13 unit test xác định (0 LLM token)
     └── test_ch07_live.py        # 3 kịch bản live DeepSeek cô lập hoàn toàn
 ```
 
@@ -28,10 +28,10 @@ code/chapter07/
 ### 1. Chạy kiểm thử
 
 ```bash
-# Chỉ chạy unit test offline (0 token, nhanh)
+# Chỉ chạy unit test offline (13 test, 0 token, nhanh)
 uv run pytest code/chapter07/tests/test_ch07_offline.py -v
 
-# Chạy toàn bộ offline + 3 kịch bản live DeepSeek & OpenJudge
+# Chạy toàn bộ offline + 3 kịch bản live DeepSeek & OpenJudge (16 test)
 uv run pytest code/chapter07/tests/ -v -s
 ```
 
@@ -52,4 +52,5 @@ uv run python -m chapter07.evolution.main --mode archive --live
 - **`LocalSkillLoader` cache `mtime`:** `evolve_skill_from_failure()` ghi nguyên tử (`tmp` + `os.replace`) và đảm bảo nâng `st_mtime` nếu trùng tick filesystem để `LocalSkillLoader` luôn nạp nóng bản mới mà không cần khởi tạo lại Agent.
 - **Quyền công cụ trung thực:** `preview_plan`, `submit_plan`, `write_checker_code`, `run_checker_tests` đều đặt `is_read_only=False` và chạy dưới `PermissionContext(mode=PermissionMode.DEFAULT, allow_rules={...})`.
 - **OpenJudge an toàn trên Python 3.12:** Không import `openjudge.graders.text.similarity` (tránh `jieba` `SyntaxWarning`); mọi lỗi `GraderError` / `"Evaluation error:"` được báo tường minh `ok=False, combined_score=None, error=...`; luôn đóng `judge_model.client` trong `finally`.
-- **Giới hạn sandbox:** `validate_candidate_ast()` + `subprocess.run([sys.executable, "-I"])` chỉ dùng cho bài lab cục bộ. Khi triển khai production, cần cô lập bằng `BubblewrapWorkspace`, container hoặc microVM (xem Chương 10).
+- **Giới hạn sandbox:** `python -I` một mình **không** xóa `os.environ` và **không** cô lập filesystem. `program_evolver.py` kiểm tra `check_town_plan` ở AST top-level, truyền `env` tối thiểu đã lọc bỏ secret (`DEEPSEEK_API_KEY`), giới hạn `RLIMIT_AS` (512 MiB) & `RLIMIT_CPU` (5s) trên Linux/POSIX và bắt `json.JSONDecodeError`. Khi triển khai production, cần cô lập bằng `BubblewrapWorkspace`, container hoặc microVM (xem Chương 10).
+- **Đăng ký công cụ `ReMe` & `CandidateArchive`:** `create_town_agent()` đăng ký `await reme_middleware.list_tools()` vào `Toolkit` để `memory_search` hoạt động ở mode `agent_control`/`both`. `CandidateArchive` ghi artifact trước khi đột biến bộ nhớ, ghim `pinned_by_rollback=True` sau `rollback()`, và hiện chỉ dùng cho đơn tiến trình (production nên bổ sung file lock / DB và vector hồi quy đa tác vụ).

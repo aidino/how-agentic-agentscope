@@ -2,7 +2,7 @@
 
 Lấy cảm hứng trực tiếp từ 4 màn của *灯火小镇* trong `how-agentic` Chương 7:
 1. `plaza_trial` (*Thử đèn Quảng trường*): màn khởi đầu / development task.
-2. `riverbank_relay` (*Tiếp sức Bờ sông*): màn chuyển giao địa điểm (power chặt hơn + phụ phí biến áp chống ẩm 4W).
+2. `riverbank_relay` (*Tiếp sức Bờ sông*): màn chuyển giao địa điểm (power chặt hơn, `overhead_w=0`; trường hợp phụ phí biến áp `overhead_w=4` nằm ở test case `overhead_power_trap` trong `program_evolver.py`).
 3. `library_quiet` (*Đêm đọc sách Thư viện*): màn bổ sung quy tắc theo phạm vi (`scope: library`, cấm loa).
 4. `workshop_boundary` (*Kiểm thử biên Xưởng đèn*): màn đúng biên 40W == 40W.
 """

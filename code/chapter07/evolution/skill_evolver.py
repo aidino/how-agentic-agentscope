@@ -203,7 +203,10 @@ async def create_town_agent(
     name: str = "XiaoDeng",
 ) -> tuple[Agent, LocalSkillLoader | None]:
     """Tạo Agent điều phối Thị trấn Đèn Lồng gắn `TracingMiddleware`, `PermissionContext` và optional `Skill`/`ReMe`."""
-    tools = build_town_tools(env)
+    tools = list(build_town_tools(env))
+    if reme_middleware is not None:
+        # Đăng ký tool của ReMeMiddleware (vd: `memory_search` ở mode agent_control/both) vào Toolkit.
+        tools.extend(await reme_middleware.list_tools())
     skill_loader: LocalSkillLoader | None = None
     skill_instructions = ""
     if skills_dir is not None or loader is not None:

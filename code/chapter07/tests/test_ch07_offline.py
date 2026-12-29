@@ -473,3 +473,144 @@ async def test_openjudge_model_env_path_and_reflector_prompt_hygiene(
     prompt_text = seen_prompts[0]
     for spoiler in ("overhead_w", "scope: library", "== power_limit_w", "unit_power_w.lantern", "max_speakers"):
         assert spoiler not in prompt_text, f"Reflector prompt không được hard-code '{spoiler}'"
+
+
+def test_program_evolver_subprocess_sanitizes_env_and_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Subprocess checker phải lọc secret khỏi env, áp rlimit CPU/RAM và bắt JSON hỏng."""
+    from chapter07.evolution import program_evolver
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-must-not-leak-to-checker")
+
+    probe_runner = (
+        "import json, os\n"
+        "leaked = 'DEEPSEEK_API_KEY' in os.environ\n"
+        "try:\n"
+        "    import resource\n"
+        "    as_soft, _ = resource.getrlimit(resource.RLIMIT_AS)\n"
+        "    cpu_soft, _ = resource.getrlimit(resource.RLIMIT_CPU)\n"
+        "    limits_ok = (0 < as_soft <= 512 * 1024 * 1024) and (0 < cpu_soft <= 5)\n"
+        "except ImportError:\n"
+        "    limits_ok = True\n"
+        "ok = (not leaked) and limits_ok\n"
+        "print(json.dumps({\n"
+        "    'passed_count': 1 if ok else 0,\n"
+        "    'total_count': 1,\n"
+        "    'failed_tests': [] if ok else [f'leaked={leaked},limits_ok={limits_ok}'],\n"
+        "    'failures': [] if ok else [f'leaked={leaked},limits_ok={limits_ok}'],\n"
+        "}))\n"
+    )
+    monkeypatch.setattr(program_evolver, "_SUBPROCESS_RUNNER", probe_runner)
+    res = program_evolver.run_checker_verification(
+        "def check_town_plan(plan, venue, inventory):\n"
+        "    return {'ok': True, 'errors': [], 'total_power_w': 0}\n"
+    )
+    assert res["passed"] is True, res["failures"]
+
+    # Subprocess in stdout không phải JSON hợp lệ phải được bắt gọn thay vì ném JSONDecodeError.
+    monkeypatch.setattr(program_evolver, "_SUBPROCESS_RUNNER", "print('not valid json')")
+    bad_json = program_evolver.run_checker_verification(
+        "def check_town_plan(plan, venue, inventory):\n"
+        "    return {'ok': True, 'errors': [], 'total_power_w': 0}\n"
+    )
+    assert bad_json["passed"] is False
+    assert bad_json["score"] == 0.0
+    assert any("JSON" in msg for msg in bad_json["failures"])
+
+
+def test_validate_candidate_ast_rejects_nested_check_town_plan() -> None:
+    """`def check_town_plan` lồng trong hàm khác phải bị từ chối ở bước AST top-level."""
+    from chapter07.evolution.program_evolver import (
+        run_checker_verification,
+        validate_candidate_ast,
+    )
+
+    nested_src = (
+        "def outer():\n"
+        "    def check_town_plan(plan, venue, inventory):\n"
+        "        return {'ok': True, 'errors': [], 'total_power_w': 0}\n"
+        "    return check_town_plan\n"
+    )
+    ok, errs = validate_candidate_ast(nested_src)
+    assert ok is False
+    assert any("top-level" in e for e in errs)
+
+    res = run_checker_verification(nested_src)
+    assert res["passed"] is False
+    assert res["ast_errors"]
+
+
+@pytest.mark.asyncio
+async def test_create_town_agent_registers_reme_tools() -> None:
+    """Khi truyền `reme_middleware`, `create_town_agent()` phải đăng ký `list_tools()` vào `Toolkit`."""
+    from agentscope.middleware import MiddlewareBase
+    from agentscope.tool import FunctionTool
+
+    from chapter07.evolution.skill_evolver import create_town_agent
+    from chapter07.town.env import MiniTownEnv
+
+    async def memory_search(query: str) -> str:
+        """Tìm kiếm ký ức giả lập cho test offline."""
+        return f"hit:{query}"
+
+    class _DummyReMeMiddleware(MiddlewareBase):
+        async def list_tools(self) -> list[FunctionTool]:
+            return [FunctionTool(memory_search, is_read_only=True)]
+
+    env = MiniTownEnv()
+    env.reset("plaza_trial")
+    agent, _ = await create_town_agent(
+        env,
+        model=object(),  # type: ignore[arg-type]
+        reme_middleware=_DummyReMeMiddleware(),  # type: ignore[arg-type]
+    )
+    registered = await agent.toolkit.get_tool("memory_search")
+    assert registered is not None
+    assert registered.name == "memory_search"
+
+
+def test_candidate_archive_post_rollback_gate_and_write_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Sau `rollback('v1')` khi `v2=0.9` tồn tại, `v4=0.5` KHÔNG được auto-promote; lỗi I/O không làm bẩn state."""
+    from chapter07.evolution import candidate_archive
+    from chapter07.evolution.candidate_archive import CandidateArchive
+
+    archive = CandidateArchive(tmp_path / "archive")
+    archive.record_candidate("v1", "skill v1", 0.4, "Baseline")
+    archive.record_candidate("v2", "skill v2", 0.9, "Đỉnh lịch sử", parent_id="v1")
+    archive.rollback("v1")
+    assert archive.get_active().version_id == "v1"
+    assert archive.pinned_by_rollback is True
+
+    # v4 (0.5) cao hơn v1 (0.4) nhưng yếu hơn đỉnh v2 (0.9) -> KHÔNG tự promote!
+    archive.record_candidate("v4", "skill v4", 0.5, "Ứng viên yếu hơn đỉnh", parent_id="v1")
+    assert archive.get_active().version_id == "v1"
+    assert archive.pinned_by_rollback is True
+
+    reloaded = CandidateArchive(tmp_path / "archive")
+    assert reloaded.get_active().version_id == "v1"
+    assert reloaded.pinned_by_rollback is True
+
+    # v5 (0.95) vượt ngặt đỉnh lịch sử 0.9 -> gỡ ghim rollback và tự promote.
+    reloaded.record_candidate("v5", "skill v5", 0.95, "Vượt đỉnh lịch sử", parent_id="v2")
+    assert reloaded.get_active().version_id == "v5"
+    assert reloaded.pinned_by_rollback is False
+
+    # Giả lập lỗi ghi artifact -> từ chối trước khi đột biến _records/_order.
+    orig_write = candidate_archive._atomic_write_text
+
+    def _fail_artifact(path: Path, text: str) -> None:
+        if path.name == "v6_fail.txt":
+            raise OSError("disk full")
+        orig_write(path, text)
+
+    monkeypatch.setattr(candidate_archive, "_atomic_write_text", _fail_artifact)
+    with pytest.raises(OSError, match="disk full"):
+        reloaded.record_candidate("v6_fail", "bad write", 0.99, "Lỗi I/O")
+    assert len(reloaded.list_candidates()) == 4
+    with pytest.raises(KeyError):
+        reloaded.get("v6_fail")
+    assert reloaded.get_active().version_id == "v5"

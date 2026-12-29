@@ -111,7 +111,7 @@ async def test_live_skill_evolution_before_vs_after(tmp_path: Path) -> None:
         name="riverbank-power-lesson",
         description="Quy tắc kiểm tra địa điểm, kho và tổng công suất tại Bờ sông",
         session_id="ch07-live-1",
-        content=f"Kết quả vòng trước: {reason_b}. Bài học: luôn gọi inspect_venue và inspect_inventory trước, cộng cả đèn lồng (2W) lẫn loa (30W) và overhead_w.",
+        content=f"Kết quả vòng trước: {reason_b}. Bài học: luôn gọi inspect_venue và inspect_inventory trước, cộng cả đèn lồng (2W) lẫn loa (30W) theo unit_power_w của địa điểm và kiểm tra đúng trần công suất.",
         date="2026-12-29",
         use_local_embedding=False,
     )
@@ -323,10 +323,10 @@ async def test_live_candidate_selection_with_openjudge_and_archive(tmp_path: Pat
     archive = CandidateArchive(tmp_path / "archive")
     archive.record_candidate("v1_weak", weak_skill, rep_weak["combined_score"], "Skill yếu ban đầu", metrics=rep_weak)
     archive.record_candidate(
-        "v2_evolved",
+        "v2_reference_baseline",
         strong_skill,
         rep_strong["combined_score"],
-        "Skill tiến hóa đầy đủ",
+        "Skill chuẩn đối chiếu (baseline tham chiếu, không phải bản tự sinh)",
         parent_id="v1_weak",
         metrics=rep_strong,
     )
@@ -335,7 +335,7 @@ async def test_live_candidate_selection_with_openjudge_and_archive(tmp_path: Pat
         regressed_skill,
         rep_regressed["combined_score"],
         "Skill bị suy thoái sau cắt gọn",
-        parent_id="v2_evolved",
+        parent_id="v2_reference_baseline",
         metrics=rep_regressed,
     )
 
@@ -344,7 +344,7 @@ async def test_live_candidate_selection_with_openjudge_and_archive(tmp_path: Pat
         json.dumps(
             {
                 "v1_weak": rep_weak,
-                "v2_evolved": rep_strong,
+                "v2_reference_baseline": rep_strong,
                 "v3_regressed": rep_regressed,
                 "active_after_all": archive.get_active().version_id,
                 "best": archive.select_best().version_id,
@@ -356,6 +356,6 @@ async def test_live_candidate_selection_with_openjudge_and_archive(tmp_path: Pat
 
     assert rep_strong["combined_score"] > rep_weak["combined_score"]
     assert rep_strong["combined_score"] > rep_regressed["combined_score"]
-    assert archive.select_best().version_id == "v2_evolved"
-    assert archive.get_active().version_id == "v2_evolved"
+    assert archive.select_best().version_id == "v2_reference_baseline"
+    assert archive.get_active().version_id == "v2_reference_baseline"
     assert "openjudge.graders.text.similarity" not in sys.modules

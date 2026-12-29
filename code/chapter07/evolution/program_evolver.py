@@ -1,9 +1,12 @@
 """Tự sửa chương trình kiểm tra (`Program Self-Correction`) + đánh giá ứng viên với `OpenJudge`.
 
 Lưu ý an toàn & tương thích đã xác minh trên `.venv`:
-- Kiểm tra AST allowlist + chạy trong tiến trình con cách ly (`python -I`) có timeout là
-  hàng rào minh họa nhẹ cho bài lab trên máy học tập. Khi triển khai production, bắt buộc
-  chạy mã do LLM sinh bên trong sandbox OS/container (`BubblewrapWorkspace` ở Chương 10).
+- Kiểm tra AST allowlist + chạy trong tiến trình con (`python -I`) có lọc `env` (không kế
+  thừa `DEEPSEEK_API_KEY`/secret), giới hạn `RLIMIT_AS` (512 MiB) & `RLIMIT_CPU` (5s) trên
+  Linux/POSIX và timeout chỉ là hàng rào nhẹ cho bài lab trên máy học tập. Lưu ý `python -I`
+  một mình KHÔNG loại bỏ `os.environ` và cũng KHÔNG cô lập filesystem; khi triển khai
+  production, bắt buộc chạy mã do LLM sinh bên trong sandbox OS/container
+  (`BubblewrapWorkspace` ở Chương 10).
 - KHÔNG import `openjudge.graders.text.similarity` (kéo `jieba` gây `SyntaxWarning` trên Python 3.12).
 - Mọi lỗi `GraderError` / `reason` bắt đầu bằng `"Evaluation error:"` đều được báo tường minh
   (`ok=False`, `error=...`, `combined_score=None`), không âm thầm quy về `0.0`.
@@ -14,11 +17,20 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows fallback
+    resource = None  # type: ignore[assignment]
+
+_MAX_SUBPROCESS_CPU_SEC = 5
+_MAX_SUBPROCESS_MEMORY_BYTES = 512 * 1024 * 1024
 
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolBase, ToolChunk
@@ -312,22 +324,48 @@ print(json.dumps({
 """
 
 
+def _build_sanitized_env() -> dict[str, str]:
+    """Tạo env tối thiểu cho subprocess checker, tuyệt đối không rò rỉ secret/API key."""
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONNOUSERSITE": "1",
+    }
+
+
+def _limit_subprocess_resources() -> None:
+    """Giới hạn CPU (5s) và bộ nhớ ảo (512 MiB) trên Linux/POSIX trước khi chạy mã ứng viên."""
+    if resource is None:
+        return
+    for limit_kind, target in (
+        (resource.RLIMIT_CPU, _MAX_SUBPROCESS_CPU_SEC),
+        (resource.RLIMIT_AS, _MAX_SUBPROCESS_MEMORY_BYTES),
+    ):
+        try:
+            _, hard = resource.getrlimit(limit_kind)
+            bounded = target if hard == resource.RLIM_INFINITY else min(target, hard)
+            resource.setrlimit(limit_kind, (bounded, bounded))
+        except (ValueError, OSError):
+            continue
+
+
 def validate_candidate_ast(source: str) -> tuple[bool, list[str]]:
-    """Kiểm tra tĩnh AST để chặn import/I/O/dunder trong mã checker do LLM sinh."""
+    """Kiểm tra tĩnh AST để chặn import/I/O/dunder và bắt buộc `check_town_plan` ở top-level."""
     errors: list[str] = []
     try:
         tree = ast.parse(source, filename="<candidate_checker>")
     except SyntaxError as exc:
         return False, [f"SyntaxError: {exc.msg} (line {exc.lineno})"]
 
-    has_checker_fn = False
+    has_checker_fn = any(
+        isinstance(node, ast.FunctionDef) and node.name == "check_town_plan"
+        for node in tree.body
+    )
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             errors.append("Không cho phép import module trong checker thuần.")
         elif isinstance(node, (ast.Global, ast.Nonlocal, ast.ClassDef, ast.AsyncFunctionDef)):
             errors.append(f"Cấu trúc không được phép: {type(node).__name__}.")
-        elif isinstance(node, ast.FunctionDef) and node.name == "check_town_plan":
-            has_checker_fn = True
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in _BLOCKED_CALL_NAMES:
                 errors.append(f"Lời gọi bị chặn: {node.func.id}()")
@@ -337,7 +375,7 @@ def validate_candidate_ast(source: str) -> tuple[bool, list[str]]:
             errors.append(f"Không cho phép truy cập định danh dunder: {node.id}")
 
     if not has_checker_fn:
-        errors.append("Thiếu định nghĩa hàm `check_town_plan(plan, venue, inventory)`.")
+        errors.append("Thiếu định nghĩa hàm top-level `check_town_plan(plan, venue, inventory)`.")
 
     return len(errors) == 0, errors
 
@@ -370,6 +408,8 @@ def run_checker_verification(
             text=True,
             timeout=timeout_sec,
             cwd=tempfile.gettempdir(),
+            env=_build_sanitized_env(),
+            preexec_fn=_limit_subprocess_resources if resource is not None else None,
             check=False,
         )
     except subprocess.TimeoutExpired:
@@ -397,7 +437,22 @@ def run_checker_verification(
             "timed_out": False,
         }
 
-    result = json.loads(proc.stdout.strip())
+    raw_stdout = proc.stdout.strip()
+    try:
+        result = json.loads(raw_stdout)
+    except json.JSONDecodeError as exc:
+        return {
+            "passed": False,
+            "passed_count": 0,
+            "total_count": len(_CHECKER_TEST_CASES),
+            "score": 0.0,
+            "failed_tests": [tc["name"] for tc in _CHECKER_TEST_CASES],
+            "failures": [
+                f"Subprocess trả về JSON không hợp lệ: {exc.msg} (stdout={raw_stdout[:200]!r})"
+            ],
+            "ast_errors": [],
+            "timed_out": False,
+        }
     if "fatal" in result:
         return {
             "passed": False,
