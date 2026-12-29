@@ -100,19 +100,36 @@ def test_temporal_memory_resolves_latest_version(tmp_path: Path) -> None:
         assert as_of_past is not None
         assert "Lê Lợi" in as_of_past.value
 
-        # Kiểm tra khóa phiên bản lạc quan chống xung đột background consolidation
-        ok, _ = store.commit_if_unchanged(
-            ev1.event_id,
-            expected_version=ev1.version + 99,
+        # Kiểm tra khóa phiên bản lạc quan append-only (không va chạm version, không sửa dòng cũ)
+        ev_late = store.list_all_events("Minh", "dia_chi_lam_viec", scope="lich_lam_viec")[-1]
+        ok_wrong_v, _ = store.commit_if_unchanged(
+            ev_late.event_id,
+            expected_version=ev_late.version + 99,
             new_value="Ghi đè cũ sai phiên bản",
         )
-        assert ok is False
-        ok2, _ = store.commit_if_unchanged(
+        assert ok_wrong_v is False
+
+        # Đọc bản cũ ev1 (v1) khi đã có bản v2, v3 -> phải báo xung đột, KHÔNG va chạm v2 hay sửa ev1
+        ok_stale_row, _ = store.commit_if_unchanged(
             ev1.event_id,
             expected_version=ev1.version,
-            new_value="Tòa nhà Marina, 12 Lê Lợi, Q.1 (đã xác nhận)",
+            new_value="Thử sửa dòng cũ ev1",
         )
-        assert ok2 is True
+        assert ok_stale_row is False
+
+        # Commit trên bản mới nhất -> append dòng mới (v4), giữ nguyên lịch sử ev1..ev3 không trùng version
+        ok_latest, _ = store.commit_if_unchanged(
+            ev_late.event_id,
+            expected_version=ev_late.version,
+            new_value="Co-working Bình Thạnh, 45 Điện Biên Phủ (đã xác nhận)",
+        )
+        assert ok_latest is True
+        all_rows = store.list_all_events("Minh", "dia_chi_lam_viec", scope="lich_lam_viec")
+        versions = [r.version for r in all_rows]
+        assert len(all_rows) == 4
+        assert versions == sorted(set(versions)) == [1, 2, 3, 4]
+        assert all_rows[0].value == "Tòa nhà Marina, 12 Lê Lợi, Q.1"
+        assert "(đã xác nhận)" in all_rows[-1].value
     finally:
         store.close()
 
@@ -407,3 +424,94 @@ def test_runtime_defaults_use_outputs_and_quote_validation() -> None:
     )
     assert len(kept) == 1 and kept[0].key == "thoi_luong_doc_sach"
     assert len(rejected) == 1 and rejected[0].key == "thoi_luong_chay_bo"
+
+
+def test_history_fixture_quotes_and_session_dates_grounded() -> None:
+    """Mọi quote trong feya_history.json phải là chuỗi con thật của source_turn_id,
+    và mọi turn timestamp phải khớp đúng ngày `date` của phiên chứa nó.
+    """
+    from chapter05.feya_assistant.memory_strategies import load_feya_history
+
+    data = load_feya_history(HISTORY_DATA_PATH)
+    turns_by_id: dict[str, dict[str, str]] = {}
+    for sess in data["sessions"]:
+        sess_date = sess["date"]
+        for turn in sess["turns"]:
+            assert turn["timestamp"].startswith(sess_date), (
+                f"Turn {turn['turn_id']} có timestamp {turn['timestamp']} "
+                f"không khớp ngày phiên {sess['session_id']} ({sess_date})"
+            )
+            turns_by_id[turn["turn_id"]] = turn
+
+    for ev in data["temporal_events"]:
+        tid = ev["source_turn_id"]
+        assert tid in turns_by_id, f"Thiếu source_turn_id={tid}"
+        norm_quote = " ".join(ev["quote"].lower().split())
+        norm_turn = " ".join(turns_by_id[tid]["text"].lower().split())
+        assert norm_quote in norm_turn, (
+            f"Quote của {ev['attribute']} không có trong {tid}: {ev['quote']!r}"
+        )
+
+
+def test_populate_stores_from_history_is_idempotent(tmp_path: Path) -> None:
+    """Gọi populate_stores_from_history() nhiều lần trên cùng DB không nhân đôi dòng."""
+    from chapter05.feya_assistant.memory_strategies import (
+        TemporalMemoryStore,
+        load_feya_history,
+        populate_stores_from_history,
+    )
+
+    data = load_feya_history(HISTORY_DATA_PATH)
+    with TemporalMemoryStore(db_path=tmp_path / "idem.db") as store:
+        populate_stores_from_history(data, temporal_store=store)
+        count_first = store.count_events()
+        populate_stores_from_history(data, temporal_store=store)
+        count_second = store.count_events()
+        assert count_first == len(data["temporal_events"])
+        assert count_second == count_first
+
+
+@pytest.mark.asyncio
+async def test_evaluate_memory_write_surfaces_grader_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phát hiện lỗi 'Evaluation error: ...' từ OpenJudge thay vì âm thầm coi là điểm 0.0."""
+    from openjudge.graders.agent.memory import memory_accuracy, memory_detail_preservation
+    from openjudge.graders.base_grader import GraderScore
+
+    import chapter05.feya_assistant.evaluator as ev_mod
+
+    class _FakeErrAccGrader:
+        def __init__(self, model: object) -> None:
+            pass
+
+        async def aevaluate(self, **kwargs: object) -> GraderScore:
+            return GraderScore(
+                name="memory_accuracy",
+                score=0.0,
+                reason="Evaluation error: simulated API timeout",
+            )
+
+    class _FakeOkDetGrader:
+        def __init__(self, model: object) -> None:
+            pass
+
+        async def aevaluate(self, **kwargs: object) -> GraderScore:
+            return GraderScore(
+                name="memory_detail_preservation",
+                score=1.0,
+                reason="All details preserved.",
+            )
+
+    monkeypatch.setattr(ev_mod, "create_openjudge_deepseek_model", lambda **kwargs: object())
+    monkeypatch.setattr(memory_accuracy, "MemoryAccuracyGrader", _FakeErrAccGrader)
+    monkeypatch.setattr(memory_detail_preservation, "MemoryDetailPreservationGrader", _FakeOkDetGrader)
+
+    result = await ev_mod.evaluate_memory_write(
+        observation="Đang cân nhắc đọc sáng.",
+        memory_text="[pending] Đang cân nhắc đọc sáng.",
+        use_openjudge=True,
+    )
+    assert result["ok"] is False
+    assert result["error"] is not None
+    assert "simulated API timeout" in result["error"]
+    assert result["accuracy_score"] is None
+    assert result["detail_score"] == 1.0

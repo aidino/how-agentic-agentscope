@@ -5,6 +5,26 @@
   "assistant": "Feya",
   "sessions": [
     {
+      "session_id": "sess-00",
+      "date": "2026-06-01",
+      "summary": "Minh thiết lập phong cách trả lời ngắn gọn với Feya.",
+      "summary_turn_ids": ["T-00-01"],
+      "turns": [
+        {
+          "turn_id": "T-00-01",
+          "timestamp": "2026-06-01T09:00:00",
+          "speaker": "user",
+          "text": "Chào Feya! Từ nay hãy trả lời ngắn gọn, đi thẳng vào ý chính."
+        },
+        {
+          "turn_id": "T-00-02",
+          "timestamp": "2026-06-01T09:01:00",
+          "speaker": "assistant",
+          "text": "Chào Minh! Mình sẽ luôn trả lời ngắn gọn và đi thẳng vào ý chính."
+        }
+      ]
+    },
+    {
       "session_id": "sess-01",
       "date": "2026-06-02",
       "summary": "Minh chia sẻ địa chỉ làm việc tại Quận 1 và lịch họp cố định thứ Hai.",
@@ -125,17 +145,25 @@
     {
       "session_id": "sess-06",
       "date": "2026-06-19",
-      "summary": "Minh bổ sung trễ thông tin giai đoạn tạm làm ở Bình Thạnh (từ 10/06) và ngày 20/06 chốt giảm giờ đọc sách.",
-      "summary_turn_ids": ["T-06-01", "T-06-02"],
+      "summary": "Minh bổ sung trễ thông tin giai đoạn tạm làm ở Bình Thạnh (từ 10/06).",
+      "summary_turn_ids": ["T-06-01"],
       "turns": [
         {
           "turn_id": "T-06-01",
           "timestamp": "2026-06-19T11:00:00",
           "speaker": "user",
           "text": "Bổ sung trễ một chút: từ 10/06 mình từng tạm làm việc ở Co-working Bình Thạnh, 45 Điện Biên Phủ trong lúc sửa văn phòng."
-        },
+        }
+      ]
+    },
+    {
+      "session_id": "sess-07",
+      "date": "2026-06-20",
+      "summary": "Minh chốt giảm thời lượng đọc sách còn 10 phút mỗi tối, giữ nguyên sách giấy và lịch chạy bộ.",
+      "summary_turn_ids": ["T-07-01"],
+      "turns": [
         {
-          "turn_id": "T-06-02",
+          "turn_id": "T-07-01",
           "timestamp": "2026-06-20T20:15:00",
           "speaker": "user",
           "text": "Chốt rồi: giảm còn 10 phút đọc sách mỗi tối, giữ nguyên sách giấy; riêng lịch chạy bộ vẫn 30 phút."
@@ -207,7 +235,7 @@
       "valid_from": "2026-06-20",
       "received_on": "2026-06-20",
       "status": "plan",
-      "source_turn_id": "T-06-02",
+      "source_turn_id": "T-07-01",
       "quote": "giảm còn 10 phút đọc sách mỗi tối, giữ nguyên sách giấy"
     },
     {
@@ -229,8 +257,8 @@
       "valid_from": "2026-06-01",
       "received_on": "2026-06-01",
       "status": "fact",
-      "source_turn_id": "T-01-01",
-      "quote": "Trả lời ngắn gọn, đi thẳng vào ý chính."
+      "source_turn_id": "T-00-01",
+      "quote": "trả lời ngắn gọn, đi thẳng vào ý chính."
     }
   ],
   "amem_notes": [

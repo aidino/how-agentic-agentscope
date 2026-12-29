@@ -14,6 +14,7 @@ Bao gồm 4 lớp độc lập bám sát bản chất `how-agentic` Chương 5:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -134,10 +135,22 @@ class TemporalMemoryStore:
         source_turn_id: str = "",
         quote: str = "",
         event_id: str | None = None,
+        if_exists: Literal["raise", "ignore"] = "raise",
     ) -> TemporalEvent:
-        """Ghi nối thêm một phiên bản sự kiện (không xóa vật lý bản ghi cũ)."""
+        """Ghi nối thêm một phiên bản sự kiện (không xóa vật lý bản ghi cũ).
+
+        Khi `if_exists="ignore"` và `event_id` đã tồn tại, trả về bản ghi hiện có
+        mà không chèn trùng hay tăng `version`.
+        """
         eid = event_id or f"EV-{uuid.uuid4().hex[:10]}"
         with self._conn:
+            if if_exists == "ignore":
+                existing = self._conn.execute(
+                    "SELECT * FROM temporal_events WHERE event_id = ?",
+                    (eid,),
+                ).fetchone()
+                if existing is not None:
+                    return self._row_to_event(existing)
             row = self._conn.execute(
                 """
                 SELECT COALESCE(MAX(version), 0) AS max_v
@@ -181,6 +194,39 @@ class TemporalMemoryStore:
             quote=quote,
             version=next_version,
         )
+
+    def list_all_events(
+        self,
+        entity: str,
+        attribute: str,
+        *,
+        scope: str | None = None,
+    ) -> list[TemporalEvent]:
+        """Liệt kê toàn bộ lịch sử phiên bản (kể cả bản cũ/retracted) theo `version` tăng dần."""
+        if scope is not None:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM temporal_events
+                WHERE entity = ? AND attribute = ? AND scope = ?
+                ORDER BY version ASC
+                """,
+                (entity, attribute, scope),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM temporal_events
+                WHERE entity = ? AND attribute = ?
+                ORDER BY version ASC
+                """,
+                (entity, attribute),
+            ).fetchall()
+        return [self._row_to_event(r) for r in rows]
+
+    def count_events(self) -> int:
+        """Đếm tổng số dòng sự kiện hiện lưu trong SQLite."""
+        row = self._conn.execute("SELECT COUNT(*) AS cnt FROM temporal_events").fetchone()
+        return int(row["cnt"]) if row else 0
 
     def _eligible_events(
         self,
@@ -303,36 +349,69 @@ class TemporalMemoryStore:
         new_value: str,
         new_status: MemoryStatus | None = None,
     ) -> tuple[bool, str]:
-        """Cập nhật nguyên tử có kiểm tra phiên bản (chống background consolidation ghi đè)."""
-        with self._conn:
+        """Ghi nối thêm phiên bản kế nhiệm (append-only) nếu phiên bản đọc vẫn là mới nhất.
+
+        Không sửa tại chỗ dòng lịch sử cũ để tránh xung đột `version` giữa các dòng
+        cùng `(entity, attribute, scope)` và bảo toàn dấu vết kiểm toán.
+        """
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute(
-                "SELECT version, status FROM temporal_events WHERE event_id = ?",
+                "SELECT * FROM temporal_events WHERE event_id = ?",
                 (event_id,),
             ).fetchone()
             if row is None:
+                self._conn.rollback()
                 return False, f"Không tìm thấy event_id={event_id}"
-            current_version = int(row["version"])
-            if current_version != expected_version:
+
+            row_version = int(row["version"])
+            max_row = self._conn.execute(
+                """
+                SELECT COALESCE(MAX(version), 0) AS max_v
+                FROM temporal_events
+                WHERE entity = ? AND attribute = ? AND scope = ?
+                """,
+                (row["entity"], row["attribute"], row["scope"]),
+            ).fetchone()
+            current_max = int(max_row["max_v"]) if max_row else 0
+
+            if row_version != expected_version or current_max != expected_version:
+                self._conn.rollback()
                 return (
                     False,
-                    f"Xung đột phiên bản: kỳ vọng v{expected_version}, hiện tại v{current_version}",
+                    f"Xung đột phiên bản: kỳ vọng v{expected_version}, "
+                    f"dòng gốc v{row_version}, mới nhất hiện tại v{current_max}",
                 )
-            cursor = self._conn.execute(
+
+            new_eid = f"EV-{uuid.uuid4().hex[:10]}"
+            next_version = current_max + 1
+            self._conn.execute(
                 """
-                UPDATE temporal_events
-                SET value = ?, status = ?, version = version + 1
-                WHERE event_id = ? AND version = ?
+                INSERT INTO temporal_events (
+                    event_id, entity, attribute, value, scope,
+                    valid_from, received_on, status, source_turn_id, quote, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    new_eid,
+                    row["entity"],
+                    row["attribute"],
                     new_value,
+                    row["scope"],
+                    row["valid_from"],
+                    row["received_on"],
                     new_status or row["status"],
-                    event_id,
-                    expected_version,
+                    row["source_turn_id"],
+                    row["quote"],
+                    next_version,
                 ),
             )
-            if cursor.rowcount != 1:
-                return False, "Xung đột phiên bản trong giao dịch SQLite"
-        return True, f"Đã cập nhật {event_id} lên v{expected_version + 1}"
+            self._conn.commit()
+        except Exception:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+            raise
+        return True, f"Đã ghi phiên bản kế nhiệm {new_eid} (v{next_version}) từ {event_id}"
 
 
 @dataclass
@@ -774,14 +853,36 @@ def load_feya_history(path: Path | None = None) -> dict[str, Any]:
     return json.loads(target.read_text(encoding="utf-8"))
 
 
+def _deterministic_history_event_id(ev: dict[str, Any]) -> str:
+    """Sinh `event_id` tất định từ khóa nội dung để `populate_stores_from_history` chạy lặp an toàn."""
+    if ev.get("event_id"):
+        return str(ev["event_id"])
+    raw_key = "|".join(
+        str(ev.get(k, ""))
+        for k in (
+            "entity",
+            "attribute",
+            "scope",
+            "valid_from",
+            "received_on",
+            "status",
+            "source_turn_id",
+            "value",
+        )
+    )
+    digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:12]
+    return f"EV-HIST-{digest}"
+
+
 def populate_stores_from_history(
     history_data: dict[str, Any],
     *,
     temporal_store: TemporalMemoryStore,
 ) -> tuple[RelationGraphMemory, SummaryReadbackIndex]:
-    """Nạp đồng bộ `TemporalMemoryStore`, `RelationGraphMemory` và `SummaryReadbackIndex`."""
+    """Nạp đồng bộ (idempotent) `TemporalMemoryStore`, `RelationGraphMemory` và `SummaryReadbackIndex`."""
     for ev in history_data.get("temporal_events", []):
         temporal_store.record_event(
+            event_id=_deterministic_history_event_id(ev),
             entity=ev["entity"],
             attribute=ev["attribute"],
             value=ev["value"],
@@ -791,6 +892,7 @@ def populate_stores_from_history(
             status=ev.get("status", "fact"),
             source_turn_id=ev.get("source_turn_id", ""),
             quote=ev.get("quote", ""),
+            if_exists="ignore",
         )
 
     graph = RelationGraphMemory()

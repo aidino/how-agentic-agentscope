@@ -134,18 +134,24 @@ async def test_live_multihop_relation_and_summary_readback(tmp_path: Path) -> No
     data = load_feya_history()
     with TemporalMemoryStore(db_path=tmp_path / "t2.db") as store:
         graph, summaries = populate_stores_from_history(data, temporal_store=store)
-        agent, _ = await build_feya_agent(
+        # Khởi tạo Agent độc lập cho từng câu hỏi để tránh rò rỉ ngữ cảnh chéo
+        mh_agent, _ = await build_feya_agent(
             temporal_store=store,
             relation_graph=graph,
             summary_index=summaries,
             enable_reme=False,
         )
-
         q_multihop = "Dự án mà Minh phụ trách đang dùng những công nghệ nào cho vector, ký ức và chấm điểm?"
-        mh_trace = await collect_agent_trace(agent, UserMsg(name="user", content=q_multihop))
+        mh_trace = await collect_agent_trace(mh_agent, UserMsg(name="user", content=q_multihop))
 
+        rb_agent, _ = await build_feya_agent(
+            temporal_store=store,
+            relation_graph=graph,
+            summary_index=summaries,
+            enable_reme=False,
+        )
         q_readback = "Trong buổi họp ở quán Mây Chiều ngày 14/06, Minh đã dùng đồ uống gì và ngồi bàn số mấy?"
-        rb_trace = await collect_agent_trace(agent, UserMsg(name="user", content=q_readback))
+        rb_trace = await collect_agent_trace(rb_agent, UserMsg(name="user", content=q_readback))
 
         print(
             "\n[CH05-LIVE-2] MULTIHOP:",
@@ -182,21 +188,20 @@ async def test_live_openjudge_scores_and_structured_memory_writer(tmp_path: Path
     data = load_feya_history()
     with TemporalMemoryStore(db_path=tmp_path / "t3.db") as store:
         graph, summaries = populate_stores_from_history(data, temporal_store=store)
-        agent, _ = await build_feya_agent(
-            temporal_store=store,
-            relation_graph=graph,
-            summary_index=summaries,
-            enable_reme=False,
-        )
-
-        # Chấm 4 câu hỏi hồi tưởng thuộc eval_cases (temporal_current, backfill, multihop, abstention)
+        # Chấm 4 câu hỏi hồi tưởng độc lập (mỗi câu một Agent/AgentState mới, không rò rỉ chéo)
         selected_ids = {"EVAL-01", "EVAL-02", "EVAL-03", "EVAL-05"}
         results = []
         for case in data["eval_cases"]:
             if case["id"] not in selected_ids:
                 continue
+            eval_agent, _ = await build_feya_agent(
+                temporal_store=store,
+                relation_graph=graph,
+                summary_index=summaries,
+                enable_reme=False,
+            )
             trace = await collect_agent_trace(
-                agent,
+                eval_agent,
                 UserMsg(name="user", content=case["question"]),
             )
             score = await evaluate_memory_recall(
@@ -248,4 +253,6 @@ async def test_live_openjudge_scores_and_structured_memory_writer(tmp_path: Path
     assert len(kept) >= 1
     assert any(c.kind == "pending" for c in kept)
     assert write_eval["backend"] == "openjudge:memory_graders"
+    assert write_eval["ok"] is True
+    assert write_eval["error"] is None
     assert write_eval["accuracy_score"] == 1.0

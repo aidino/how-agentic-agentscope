@@ -164,6 +164,21 @@ async def evaluate_memory_recall(
     }
 
 
+def _parse_binary_memory_result(res: Any) -> tuple[float | None, str, str | None]:
+    """Phát hiện lỗi OpenJudge kể cả khi grader bắt ngoại lệ và trả `score=0.0, reason="Evaluation error: ..."`."""
+    reason = str(getattr(res, "reason", "") or "")
+    raw_error = getattr(res, "error", None)
+    if raw_error:
+        err_text = str(raw_error)
+        return None, reason or f"Evaluation error: {err_text}", err_text
+    if type(res).__name__ == "GraderError":
+        err_text = reason or "OpenJudge returned GraderError"
+        return None, err_text, err_text
+    if reason.startswith("Evaluation error:"):
+        return None, reason, reason
+    return float(getattr(res, "score", 0.0)), reason, None
+
+
 async def evaluate_memory_write(
     observation: str,
     memory_text: str,
@@ -174,11 +189,16 @@ async def evaluate_memory_write(
 ) -> dict[str, Any]:
     """Đánh giá chất lượng ghi/nén ký ức bằng 2 grader chuyên biệt của OpenJudge:
     `MemoryAccuracyGrader` và `MemoryDetailPreservationGrader` (thang nhị phân 0.0 / 1.0).
+
+    Khi grader gặp lỗi API/parse, trường `ok=False`, điểm tương ứng là `None` và `error`
+    chứa thông điệp gốc thay vì âm thầm coi lỗi là `0.0`.
     """
     token_f1 = compute_token_f1(observation, memory_text)
     if not use_openjudge:
         return {
             "backend": "offline:token_f1",
+            "ok": True,
+            "error": None,
             "accuracy_score": 1.0 if token_f1 >= 0.4 else 0.0,
             "accuracy_reason": f"Ước lượng offline bằng Token F1 ({token_f1:.3f}).",
             "detail_score": 1.0 if token_f1 >= 0.5 else 0.0,
@@ -205,11 +225,16 @@ async def evaluate_memory_write(
         memory=memory_text,
         context=context,
     )
+    acc_score, acc_reason, acc_err = _parse_binary_memory_result(acc_res)
+    det_score, det_reason, det_err = _parse_binary_memory_result(det_res)
+    errors = [e for e in (acc_err, det_err) if e]
     return {
         "backend": "openjudge:memory_graders",
-        "accuracy_score": float(getattr(acc_res, "score", 0.0)),
-        "accuracy_reason": str(getattr(acc_res, "reason", "")),
-        "detail_score": float(getattr(det_res, "score", 0.0)),
-        "detail_reason": str(getattr(det_res, "reason", "")),
+        "ok": not errors,
+        "error": "; ".join(errors) if errors else None,
+        "accuracy_score": acc_score,
+        "accuracy_reason": acc_reason,
+        "detail_score": det_score,
+        "detail_reason": det_reason,
         "token_f1": round(token_f1, 4),
     }

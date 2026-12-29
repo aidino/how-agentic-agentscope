@@ -14,13 +14,13 @@ Cài chung trong **1 lockfile duy nhất** (không xung đột dependency, giữ
 
 | File / Thư mục | Vai trò |
 | --- | --- |
-| `data/feya_history.json` | 6 phiên hội thoại tiếng Việt kiểu LoCoMo (thay đổi địa chỉ kèm bản bổ sung trễ `19/06`, kế hoạch đọc sách tách `scope` khỏi chạy bộ, quan hệ 2-hop dự án *Sao Khuê*, chi tiết bị cắt trong tóm tắt quán *Mây Chiều*, câu hỏi không căn cứ & 5 `eval_cases`). |
+| `data/feya_history.json` | 8 phiên hội thoại tiếng Việt kiểu LoCoMo (`sess-00`–`sess-07`, thay đổi địa chỉ kèm bản bổ sung trễ `19/06`, kế hoạch đọc sách tách `scope` khỏi chạy bộ, quan hệ 2-hop dự án *Sao Khuê*, chi tiết bị cắt trong tóm tắt quán *Mây Chiều*, câu hỏi không căn cứ & 5 `eval_cases`; mọi `quote` khớp nguyên văn `source_turn_id`). |
 | `feya_assistant/memory_strategies.py` | `TemporalMemoryStore` (bitemporal SQLite + `commit_if_unchanged`), `RelationGraphMemory` (A-MEM nhẹ + BFS multi-hop + `expand_evidence` có ngân sách), `UserProfileMemory`, `SummaryReadbackIndex`. |
 | `feya_assistant/reme_bridge.py` | `create_reme_middleware` (nhúng `ReMeMiddleware` in-process kèm `LocalEmbeddingModel`, tái sử dụng được ở Chương 7), `write_reme_daily_card`, `reindex_reme_workspace`, `search_reme_memories`, `start_reme_http_embedding_adapter`. |
 | `feya_assistant/evaluator.py` | `compute_token_f1` (offline, không kéo `jieba`), `compute_evidence_recall`, `evaluate_memory_recall` (`CorrectnessGrader`), `evaluate_memory_write` (`MemoryAccuracyGrader` + `MemoryDetailPreservationGrader`). |
 | `feya_assistant/main.py` | `MemoryCandidate`, `validate_candidates_against_source`, `extract_memory_candidates` (DeepSeek structured output — baseline Lab 5-5), `build_feya_memory_tools`, `build_feya_agent` và CLI. |
 | `configs/tuft_memory_writer.yaml` | Cấu hình máy chủ `TuFT` chuẩn `agentscope-ai/TuFT` cho fine-tuning LoRA SFT memory writer (`capabilities: [training]`, `Qwen/Qwen3-4B`). |
-| `tests/test_ch05_offline.py` | 8 kiểm thử offline (0 LLM token): bitemporal + optimistic locking, multi-hop A-MEM, summary readback, fixture/profile, `ReMeMiddleware` + local embedding offline, offline evaluator, schema YAML `TuFT`, kiểm chứng `quote` & đường dẫn `outputs/`. |
+| `tests/test_ch05_offline.py` | 11 kiểm thử offline (0 LLM token): bitemporal + append-only optimistic locking, multi-hop A-MEM, summary readback, fixture/profile, `ReMeMiddleware` + local embedding offline, offline evaluator, schema YAML `TuFT`, kiểm chứng `quote`/ngày phiên, idempotent `populate_stores_from_history`, và surfacing lỗi `Evaluation error:` từ OpenJudge. |
 | `tests/test_ch05_live.py` | 3 kịch bản live DeepSeek + OpenJudge: Naive vs Bitemporal/ReMe, Multi-hop + Summary Readback, OpenJudge chấm 4 câu hồi tưởng + Memory Writer graders. |
 
 ## Cách chạy
@@ -34,7 +34,7 @@ uv sync --python 3.12 --extra dev --extra rag --extra memory
 # 2. Kiểm thử offline (0 LLM token)
 uv run pytest code/chapter05/tests/test_ch05_offline.py -v
 
-# 3. Kiểm thử đầy đủ (8 offline + 3 live DeepSeek & OpenJudge, 0 warnings)
+# 3. Kiểm thử đầy đủ (11 offline + 3 live DeepSeek & OpenJudge, 0 warnings)
 uv run pytest code/chapter05/tests/ -v -s
 
 # 4. Chạy CLI Feya demo & structured memory writer

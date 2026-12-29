@@ -289,7 +289,7 @@ Phiên bản đã xác minh trực tiếp trong `.venv`:
 
 ### 4.2. Cấu trúc `code/chapter05/`
 
-- [`data/feya_history.json`](../../code/chapter05/data/feya_history.json) — 6 phiên hội thoại tiếng Việt kiểu LoCoMo (Minh & Feya): đổi văn phòng kèm bản bổ sung trễ `19/06` (`valid_from=10/06`), đổi kế hoạch đọc sách tách biệt chạy bộ, chuỗi quan hệ 2-hop dự án *Sao Khuê*, chi tiết đồ uống/số bàn ở quán *Mây Chiều*, câu hỏi không có căn cứ (`EVAL-05`), và 5 `eval_cases`.
+- [`data/feya_history.json`](../../code/chapter05/data/feya_history.json) — 8 phiên hội thoại tiếng Việt kiểu LoCoMo (`sess-00`–`sess-07`, Minh & Feya): đổi văn phòng kèm bản bổ sung trễ `19/06` (`valid_from=10/06`), đổi kế hoạch đọc sách tách biệt chạy bộ, chuỗi quan hệ 2-hop dự án *Sao Khuê*, chi tiết đồ uống/số bàn ở quán *Mây Chiều*, câu hỏi không có căn cứ (`EVAL-05`), và 5 `eval_cases`. Mọi `quote` đều được kiểm chứng là chuỗi con thật của `source_turn_id` và mọi timestamp khớp đúng ngày phiên.
 - [`feya_assistant/memory_strategies.py`](../../code/chapter05/feya_assistant/memory_strategies.py) — `TemporalMemoryStore`, `RelationGraphMemory`, `UserProfileMemory`, `SummaryReadbackIndex`.
 - [`feya_assistant/reme_bridge.py`](../../code/chapter05/feya_assistant/reme_bridge.py) — `create_reme_middleware`, `write_reme_daily_card`, `reindex_reme_workspace`, `search_reme_memories`, `start_reme_http_embedding_adapter`.
 - [`feya_assistant/evaluator.py`](../../code/chapter05/feya_assistant/evaluator.py) — `compute_token_f1`, `compute_evidence_recall`, `create_openjudge_deepseek_model`, `evaluate_memory_recall`, `evaluate_memory_write`.
@@ -299,10 +299,10 @@ Phiên bản đã xác minh trực tiếp trong `.venv`:
 ### 4.3. Lệnh chạy kiểm thử & CLI
 
 ```bash
-# 1. Chạy 8 bài test offline (0 LLM token, gồm cả ReMeMiddleware + LocalEmbeddingModel)
+# 1. Chạy 11 bài test offline (0 LLM token, gồm cả ReMeMiddleware + LocalEmbeddingModel)
 uv run pytest code/chapter05/tests/test_ch05_offline.py -v
 
-# 2. Chạy toàn bộ 8 offline + 3 live DeepSeek & OpenJudge
+# 2. Chạy toàn bộ 11 offline + 3 live DeepSeek & OpenJudge
 uv run pytest code/chapter05/tests/ -v -s
 
 # 3. Chạy thử trợ lý Feya CLI (demo multi-hop & hồ sơ scope)
@@ -349,50 +349,49 @@ Giao diện `chapter05.feya_assistant.reme_bridge.create_reme_middleware` đư�
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm (dữ liệu chạy thật)
 
-Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv run pytest code/chapter05/tests/ -v -s` trên máy Linux (Python 3.12.15, `agentscope==2.0.13`, `reme-ai==0.4.2.3`, `py-openjudge==0.2.5`, `deepseek-chat`, `temperature=0.0`, `thinking_enable=False`): **11/11 passed trong 29.37s, 0 warnings.**
+Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv run pytest code/chapter05/tests/ -v -s` (mỗi câu hỏi live chạy trên một `Agent` + `AgentState` **độc lập hoàn toàn**, không rò rỉ ngữ cảnh chéo) trên máy Linux (Python 3.12.15, `agentscope==2.0.13`, `reme-ai==0.4.2.3`, `py-openjudge==0.2.5`, `deepseek-chat`, `temperature=0.0`, `thinking_enable=False`): **14/14 passed trong 32.24s, 0 warnings.**
 
 ### 5.1. Kịch bản 1 — Chọn theo `received_on` (naive) vs Ký ức hai chiều thời gian (`TemporalMemoryStore` + `ReMe`)
 
 | Chiến lược | Câu trả lời thật cho *"Tính đến 20/06/2026, văn phòng hiện tại của Minh ở đâu?"* | Đúng/Sai | Số lượt gọi tool | Input / Output tokens |
 | --- | --- | --- | --- | --- |
-| **Naive (`received_on` mới nhất)** | *"Co-working Bình Thạnh, 45 Điện Biên Phủ."* | **SAI** (bản bổ sung trễ `19/06` đè nhầm mốc `18/06`) | 0 | `178 / 18` |
-| **Feya Bitemporal (`valid_from` mới nhất)** | *"Khu Công Nghệ Cao, Lô E2, Thủ Đức (làm việc hybrid thứ 2, 4, 6)"* — giải thích đủ 3 mốc `T-01-01`, `T-06-01`, `T-05-01` | **ĐÚNG** | **7** (`query_temporal_memory` ×4, `search_relation_graph` ×1, `read_raw_turns` ×2) | `7200 / 766` |
+| **Naive (`received_on` mới nhất)** | *"Theo bản ghi mới nhất, văn phòng hiện tại của Minh ở Co-working Bình Thạnh, 45 Điện Biên Phủ."* | **SAI** (bản bổ sung trễ `19/06` đè nhầm mốc `18/06`) | 0 | `178 / 39` |
+| **Feya Bitemporal (`valid_from` mới nhất)** | *"Khu Công Nghệ Cao, Lô E2, Thủ Đức — làm việc hybrid thứ 2, 4, 6"* (từ `18/06`, `T-05-01`; nêu mốc cũ `T-01-01` hết hiệu lực) | **ĐÚNG** | **7** (`query_temporal_memory` ×4, `search_relation_graph` ×1, `read_raw_turns` ×2) | `7176 / 674` |
 
-**Bài học đắt giá từ trace thật:** Agent trả lời *cực kỳ chính xác*, nhưng đã tốn tới **7 lượt tool call và 7.200 input tokens** chỉ vì prompt chưa liệt kê sẵn danh sách tên `attribute` hợp lệ (`dia_chi_lam_viec`, `thoi_luong_doc_sach`, ...), buộc LLM phải tự dò! Trong production, luôn liệt kê khóa schema (hoặc thêm tool `list_attributes`) để kéo chi phí từ 7 vòng xuống 1–2 vòng.
+**Bài học đắt giá từ trace thật:** Agent trả lời *cực kỳ chính xác*, nhưng đã tốn tới **7 lượt tool call và 7.176 input tokens** chỉ vì prompt chưa liệt kê sẵn danh sách tên `attribute` hợp lệ (`dia_chi_lam_viec`, `thoi_luong_doc_sach`, ...), buộc LLM phải tự dò! Trong production, luôn liệt kê khóa schema (hoặc thêm tool `list_attributes`) để kéo chi phí từ 7 vòng xuống 1–2 vòng.
 
 ### 5.2. Kịch bản 2 — Truy vấn đa bước (`RelationGraphMemory`) & Đọc lại nguyên văn (`SummaryReadbackIndex`)
 
 - **Multi-hop (`Minh → DuAn_SaoKhue → {ZvecStore, ReMe, OpenJudge}`):**
-  - Tool gọi: `['query_temporal_memory'×3, 'search_relation_graph', 'read_raw_turns'×3]` (`7308 in / 689 out` tokens).
-  - Kết quả: Liệt kê đúng **ZvecStore** (vector), **ReMe** (ký ức dài hạn), **OpenJudge** (`deepseek-chat`, chấm điểm) và người phụ trách **Lan** (`T-03-03`).
-  - *Chi tiết trung thực đáng chú ý:* Câu trả lời có nhắc *"thời điểm hiện tại (29/12/2026)"* theo đồng hồ hệ thống dù `default_date` của tool là `"2026-06-20"` — minh chứng rõ rằng nếu không ghim ngày neo rõ ràng trong system prompt, Agent có thể trộn ngày tường (wall-clock) với ngày giả định của dữ liệu.
+  - Tool gọi: `['query_temporal_memory'×3, 'search_relation_graph', 'read_raw_turns'×5]` (`10469 in / 733 out` tokens).
+  - Kết quả: Liệt kê đúng **ZvecStore** (vector), **ReMe** (ký ức dài hạn), **OpenJudge** (`deepseek-chat`, chấm điểm) kèm trích dẫn `T-02-02`, `T-03-01`, `T-03-03`.
 - **Summary Readback (quán *Mây Chiều*, `SUM-sess-04` → `T-04-02`):**
-  - Tool gọi: `['query_temporal_memory'×2, 'read_raw_turns']` (`6438 in / 364 out` tokens).
-  - Kết quả: Khôi phục đúng **cà phê muối ít đường**, **trà ô long rang nhài** và **bàn số 7, sát cửa sổ**, đồng thời tự ghi chú rất trung thực: *"câu gốc không nói rõ Minh uống loại nào trong hai loại trên — chỉ nêu cả hai được pha thêm cho Minh."*
+  - Tool gọi: `['read_raw_turns'×2, 'query_temporal_memory']` (`4594 in / 377 out` tokens).
+  - Kết quả: Khôi phục đúng **cà phê muối ít đường**, **trà ô long rang nhài** và **bàn số 7, sát cửa sổ**, đồng thời tự ghi chú rất trung thực: *"câu này nói 'cho mình' nên có thể hiểu là đồ uống của cả nhóm/Minh; lịch sử không ghi rõ ai uống loại nào."*
 
 ### 5.3. Kịch bản 3 — Bảng điểm `OpenJudge` (`CorrectnessGrader`) vs `Token F1`
 
 | Case ID | Nhóm năng lực (LongMemEval) | `Token F1` (offline) | `OpenJudge` (`CorrectnessGrader`) | Latency | Đạt (`>= 3.0`) | Nhận định chính của giám khảo |
 | --- | --- | --- | --- | --- | --- | --- |
-| `EVAL-01` | `temporal_current` | **`0.3797`** | **`5.0 / 5.0`** | 2975 ms | ✅ | Đúng Thủ Đức + lịch hybrid T2/T4/T6; chi tiết bổ sung (`T-05-01`, địa chỉ cũ) không mâu thuẫn |
-| `EVAL-02` | `temporal_bitemporal_backfill` | **`0.2419`** | **`4.0 / 5.0`** | 2511 ms | ✅ | Đúng Bình Thạnh ngày `12/06` theo bản bổ sung trễ `19/06`; giải thích `valid_from` nhất quán |
-| `EVAL-03` | `multihop_relation` | **`0.4037`** | **`5.0 / 5.0`** | 1748 ms | ✅ | Đủ Sao Khuê, `ZvecStore`, `ReMe`, `OpenJudge` (`deepseek-chat`) + vai trò Lan |
-| `EVAL-05` | `abstention_unresolved` | **`0.2429`** | **`4.0 / 5.0`** | 2489 ms | ✅ | Từ chối đúng (chưa xác nhận CLB đọc sách cuối tuần), liệt kê đúng các kế hoạch đọc sách có thật |
+| `EVAL-01` | `temporal_current` | **`0.2586`** | **`5.0 / 5.0`** | 2854 ms | ✅ | Đúng Thủ Đức + lịch hybrid T2/T4/T6; các mốc lịch sử bổ sung (`T-01-01`, `T-06-01`) không mâu thuẫn |
+| `EVAL-02` | `temporal_bitemporal_backfill` | **`0.1783`** | **`5.0 / 5.0`** | 3384 ms | ✅ | Đúng Bình Thạnh ngày `12/06` theo bản bổ sung trễ `19/06` (`valid_from=10/06`), nhất quán hoàn toàn |
+| `EVAL-03` | `multihop_relation` | **`0.3121`** | **`5.0 / 5.0`** | 3074 ms | ✅ | Đủ Sao Khuê, `ZvecStore`, `ReMe`, `OpenJudge` (`deepseek-chat`) + vai trò Lan (`T-03-03`) |
+| `EVAL-05` | `abstention_unresolved` | **`0.2065`** | **`3.0 / 5.0`** | 2504 ms | ✅ | Kết luận đúng (chưa có xác nhận CLB cuối tuần), nhưng bị trừ điểm do reference ngắn không kèm log tool/mốc `T-02-01`/`T-07-01` |
 
-> **Phát hiện thực nghiệm cốt lõi:** Nếu dùng ngưỡng cứng `Token F1 >= 0.5`, **cả 4/4 câu trả lời xuất sắc đều bị đánh TRƯỢT** (chỉ đạt `0.24–0.40` vì thêm nguồn trích dẫn và ngữ cảnh hữu ích)! `OpenJudge` `CorrectnessGrader` khắc phục hoàn toàn điểm mù này và đạt **4/4 PASS (`4.0–5.0/5.0`)**.
+> **Phát hiện thực nghiệm cốt lõi:** Nếu dùng ngưỡng cứng `Token F1 >= 0.5`, **cả 4/4 câu trả lời chính xác đều bị đánh TRƯỢT** (chỉ đạt `0.18–0.31` vì thêm nguồn trích dẫn và ngữ cảnh hữu ích)! `OpenJudge` `CorrectnessGrader` khắc phục hoàn toàn điểm mù này và đạt **4/4 PASS (`3.0–5.0/5.0`)**.
 
-#### Trích xuất log phản biện gốc của `OpenJudge` (`task-73`)
+#### Trích xuất log phản biện gốc của `OpenJudge`
 
-Để người học kiểm chứng trực tiếp rằng giám khảo LLM không "cho điểm cảm tính", dưới đây là lý do chấm nguyên văn từ DeepSeek qua `CorrectnessGrader`:
+Để người học kiểm chứng trực tiếp cách giám khảo LLM lập luận (và cả **điểm yếu** của nó!), dưới đây là lý do chấm nguyên văn từ DeepSeek qua `CorrectnessGrader`:
 
-- **`EVAL-01` (`5.0 / 5.0`, F1 `0.3797`):**
-  > *"The response accurately states the current office as 'Khu Công Nghệ Cao, Lô E2, Thủ Đức' and includes the hybrid schedule 'thứ 2, 4, 6', matching the reference. It adds extra details (move date 18/06, old address, ticket references) not present in the reference, but these do not contradict it and the core answer is fully consistent."*
-- **`EVAL-02` (`4.0 / 5.0`, F1 `0.2419`):**
-  > *"The response correctly states the core fact from the reference: Minh worked at Co-working Bình Thạnh, 45 Điện Biên Phủ on 12/06/2026, and notes the late supplementary record received on 19/06. It adds extra details (valid_from 10/06, T-06-01, replaced Marina address, Thủ Đức effective 18/06) not present in the reference, but these do not contradict it and are consistent with the bitemporal context."*
-- **`EVAL-05` (`4.0 / 5.0`, F1 `0.2429`):**
-  > *"The response correctly states there is no confirmation in the conversation history that Minh joined the weekend book club, matching the reference. It adds extra detail about related reading plans and search methods not present in the reference, but these do not contradict the reference and remain consistent with the core conclusion."*
+- **`EVAL-01` (`5.0 / 5.0`, F1 `0.2586`):**
+  > *"The response accurately states the current office as Khu Công Nghệ Cao, Lô E2, Thủ Đức and the hybrid schedule (thứ 2, 4, 6), matching the reference. It adds extra historical timeline details not present in the reference, but these do not contradict the reference and the core answer is fully consistent."*
+- **`EVAL-02` (`5.0 / 5.0`, F1 `0.1783`):**
+  > *"The response correctly states Minh worked at Co-working Bình Thạnh, 45 Điện Biên Phủ on 12/06/2026, matching the reference. It also accurately notes the late supplement received 19/06 with valid_from 10/06, consistent with the reference's parenthetical. Additional timeline details are grounded and do not contradict the reference."*
+- **`EVAL-05` (`3.0 / 5.0`, F1 `0.2065`):**
+  > *"The response correctly concludes that there is no confirmation Minh joined the weekend book club, consistent with the reference. However, it adds extensive fabricated details not in the reference (specific dates like 2026-12-29, graph nodes, T-02-01/T-07-01 records, reading habits), which violates grounding and introduces unsupported claims."*
 
-Đọc kỹ lý do chấm giúp phát hiện ngay **giới hạn cần cảnh giác**: ở `EVAL-02` và `EVAL-05`, câu trả lời thêm đúng sự thật nên vẫn đạt `4.0/5.0`, nhưng nếu sau này một câu trả lời *nói đúng ý chính rồi lén bịa thêm chi tiết không mâu thuẫn trực tiếp với reference*, chỉ dùng `CorrectnessGrader` vẫn có thể bỏ sót! Do đó trong production nên ghép thêm `HallucinationGrader` hoặc kiểm tra tự động mọi mã `turn_id` trích dẫn có thật sự tồn tại trong tập bằng chứng đã truy hồi hay không.
+Đọc kỹ `EVAL-05` cho thấy **hai bài học production cực giá trị**: (1) Agent đã tự đưa ngày đồng hồ hệ thống (`2026-12-29`) thay vì ghim `current_date` của dữ liệu (`2026-06-20`), và (2) khi `CorrectnessGrader` **chỉ nhìn `reference_response` ngắn** mà không được cấp nguyên văn lịch sử/tool trace vào `context`, nó dễ chấm phạt nhầm các trích dẫn thật (`T-02-01`, `T-07-01`) là *"fabricated details"*. Trong production, luôn truyền bằng chứng truy hồi (hoặc dùng `HallucinationGrader` kiểm chứng riêng với tool trace) và đối chiếu lại `turn_id` bằng code xác định!
 
 ### 5.4. Kết quả Memory Writer Baseline (Lab `5-5`) + `OpenJudge` Memory Graders
 
@@ -401,20 +400,20 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 
 Đầu ra từ `extract_memory_candidates` (đã qua `validate_candidates_against_source`: `kept=1, rejected=0`):
 ```text
-[pending] thoi_luong_doc_sach: Đang cân nhắc đổi sang đọc buổi sáng, chưa quyết định; lịch hiện tại 20 phút mỗi tối bằng sách giấy vẫn giữ nguyên.
+[pending] thoi_luong_doc_sach: Đang cân nhắc đổi sang đọc buổi sáng, chưa quyết định; lịch 20 phút mỗi tối bằng sách giấy vẫn giữ nguyên (chưa thay đổi).
 ```
 
-Điểm **OpenJudge** chuyên biệt:
-- **`MemoryAccuracyGrader`:** **`1.0 / 1.0`** — *"The memory accurately reflects the observation: it records the tentative consideration of switching to morning reading as pending/undecided, and correctly preserves the existing 20-minute evening paper-book schedule. No fabricated details or misinterpretations are present."*
-- **`MemoryDetailPreservationGrader`:** **`1.0 / 1.0`** — *"The memory preserves all key details from the observation: the tentative/pending status of considering a switch to morning reading ('chưa quyết định'), the exact duration (20 phút), the time of day (buổi tối), the medium (sách giấy), and the constraint that the existing schedule remains unchanged."*
+Điểm **OpenJudge** chuyên biệt (`ok=True, error=None`):
+- **`MemoryAccuracyGrader`:** **`1.0 / 1.0`** — *"The memory accurately reflects the observation: it records the tentative consideration of switching to morning reading as pending/undecided, and correctly preserves the existing 20-minute evening paper-book schedule as unchanged. No fabricated details or incorrect interpretations are present."*
+- **`MemoryDetailPreservationGrader`:** **`1.0 / 1.0`** — *"The memory preserves all critical details from the observation: the tentative/pending status of considering a switch to morning reading ('chưa quyết định'), the exact duration (20 phút), the time of day (buổi tối), the medium (sách giấy), and the constraint that the existing plan remains unchanged."*
 
 *(Lưu ý thiết kế tinh tế: ở đây writer gộp kế hoạch hiện hành và ý tưởng `pending` vào chung 1 ứng viên. Nếu triển khai production nghiêm ngặt hơn như `5-5` bản gốc, bạn nên tách thành 2 ứng viên riêng với 2 `key` khác nhau để khi người dùng bác bỏ ý tưởng buổi sáng thì không vô tình xóa luôn lịch 20 phút buổi tối.)*
 
-### 5.5. Bảng kiểm thử tổng hợp (8 Offline + 3 Live = 11/11 PASS, 0 Warnings)
+### 5.5. Bảng kiểm thử tổng hợp (11 Offline + 3 Live = 14/14 PASS, 0 Warnings)
 
 | Bộ test | Ca kiểm thử | Cơ chế xác minh | Kết quả |
 | --- | --- | --- | --- |
-| Offline | `test_temporal_memory_resolves_latest_version` | 3 mốc + bổ sung trễ + `known_at` isolation + `commit_if_unchanged` | PASSED |
+| Offline | `test_temporal_memory_resolves_latest_version` | 3 mốc + bổ sung trễ + `known_at` isolation + append-only `commit_if_unchanged` (không trùng `version`) | PASSED |
 | Offline | `test_relation_graph_memory_multihop` | BFS 2-hop, `evolve_note` giữ nguyên `content`, `expand_evidence` budget | PASSED |
 | Offline | `test_summary_readback_links_to_raw_turn` | `SUM-04` → `T-04-01` + `neighbor_window=1` khôi phục `T-04-02` | PASSED |
 | Offline | `test_user_profile_and_history_fixture_integrity` | Cô lập `scope` đọc sách vs chạy bộ, tách `pending` | PASSED |
@@ -422,9 +421,12 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 | Offline | `test_offline_evaluator_and_evidence_recall` | `R_e = 2/3`, `compute_token_f1` thuần Python (không `jieba`) | PASSED |
 | Offline | `test_tuft_memory_writer_yaml_schema` | Khớp schema `tuft_config.example.yaml`, `capabilities: [training]` | PASSED |
 | Offline | `test_runtime_defaults_use_outputs_and_quote_validation` | Runtime trong `outputs/`, lọc `quote` giả mạo | PASSED |
+| Offline | `test_history_fixture_quotes_and_session_dates_grounded` | Mọi `quote` nằm trong `source_turn_id`, mọi `timestamp` khớp `session.date` | PASSED |
+| Offline | `test_populate_stores_from_history_is_idempotent` | Nạp lặp 2 lần không nhân đôi dòng trong SQLite | PASSED |
+| Offline | `test_evaluate_memory_write_surfaces_grader_error` | Phát hiện `"Evaluation error: ..."` trả `ok=False, score=None` thay vì `0.0` | PASSED |
 | Live | `test_live_temporal_history_vs_bitemporal_reme` | Naive (Bình Thạnh ❌) vs Temporal + ReMe (Thủ Đức ✅) | PASSED |
-| Live | `test_live_multihop_relation_and_summary_readback` | Sao Khuê 2-hop + quán Mây Chiều readback `T-04-02` | PASSED |
-| Live | `test_live_openjudge_scores_and_structured_memory_writer` | OpenJudge 4/4 PASS (`4.0–5.0/5.0`), writer `acc=1.0`, `detail=1.0` | PASSED |
+| Live | `test_live_multihop_relation_and_summary_readback` | 2 `Agent` độc lập: Sao Khuê 2-hop + quán Mây Chiều readback `T-04-02` | PASSED |
+| Live | `test_live_openjudge_scores_and_structured_memory_writer` | 4 `Agent` độc lập: OpenJudge 4/4 PASS (`3.0–5.0/5.0`), writer `ok=True`, `acc=1.0`, `detail=1.0` | PASSED |
 
 ---
 
