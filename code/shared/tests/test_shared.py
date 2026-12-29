@@ -1,8 +1,10 @@
 import code as stdlib_code
+import http.client
 import json
 import re
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import agentscope
 import pytest
@@ -18,6 +20,7 @@ from shared.config import (
 )
 from shared.embeddings import (
     DEFAULT_LOCAL_EMBEDDING_MODEL,
+    MAX_BODY_BYTES,
     LocalEmbeddingModel,
     start_local_embedding_server,
 )
@@ -99,6 +102,105 @@ def test_local_embedding_server_openai_compatible():
         assert payload["object"] == "list"
         assert len(payload["data"]) == 2
         assert len(payload["data"][0]["embedding"]) == 384
+    finally:
+        shutdown()
+
+
+def test_local_embedding_server_validation_and_edge_cases():
+    class _SpyEmbeddingModel:
+        model = "spy-model"
+        dimensions = 3
+        calls: list[list[str]] = []
+
+        def embed_sync(self, texts: list[str]) -> tuple[list[list[float]], float]:
+            self.calls.append(texts)
+            raise AssertionError(f"embed_sync should not be called, got {texts!r}")
+
+    spy = _SpyEmbeddingModel()
+    base_url, shutdown = start_local_embedding_server(spy)  # type: ignore[arg-type]
+    parsed = urlsplit(base_url)
+
+    def _request(
+        method: str,
+        path: str,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=10)
+        try:
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # Query string stripped on /health
+        status, health = _request("GET", "/health?ping=1")
+        assert status == 200
+        assert health == {"status": "ok", "model": "spy-model", "dimensions": 3}
+
+        # Malformed JSON -> 400
+        status, _ = _request(
+            "POST",
+            "/v1/embeddings",
+            body=b"{not-json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 400
+
+        # Missing `input` -> 400
+        status, _ = _request(
+            "POST",
+            "/v1/embeddings",
+            body=json.dumps({}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 400
+
+        # Non-list/int `input` and mixed-type list `input` -> 400
+        for bad_input in (123, {"a": 1}, ["ok", 2]):
+            status, _ = _request(
+                "POST",
+                "/v1/embeddings",
+                body=json.dumps({"input": bad_input}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            assert status == 400, f"Expected 400 for input={bad_input!r}, got {status}"
+
+        # Invalid/negative Content-Length -> 400; oversized -> 413
+        status, _ = _request(
+            "POST",
+            "/v1/embeddings",
+            headers={"Content-Type": "application/json", "Content-Length": "abc"},
+        )
+        assert status == 400
+        status, _ = _request(
+            "POST",
+            "/v1/embeddings",
+            headers={"Content-Type": "application/json", "Content-Length": "-1"},
+        )
+        assert status == 400
+        status, _ = _request(
+            "POST",
+            "/v1/embeddings",
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(MAX_BODY_BYTES + 1),
+            },
+        )
+        assert status == 413
+
+        # Empty input list -> 200 with data: [] and without calling embed_sync
+        status, payload = _request(
+            "POST",
+            "/v1/embeddings?mode=test",
+            body=json.dumps({"input": []}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        assert status == 200
+        assert payload["data"] == []
+        assert spy.calls == []
     finally:
         shutdown()
 

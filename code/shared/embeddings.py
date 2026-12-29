@@ -14,6 +14,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal, Type
+from urllib.parse import urlsplit
 
 from agentscope.credential import CredentialBase
 from agentscope.embedding import (
@@ -27,6 +28,7 @@ from shared.config import read_env_value
 DEFAULT_LOCAL_EMBEDDING_MODEL = (
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 )
+MAX_BODY_BYTES = 16 * 1024 * 1024
 _KNOWN_DIMENSIONS: dict[str, int] = {
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2": 384,
     "sentence-transformers/paraphrase-multilingual-mpnet-base-v2": 768,
@@ -135,7 +137,8 @@ def start_local_embedding_server(
     """Khởi động HTTP server localhost tương thích `/v1/embeddings` của OpenAI.
 
     Chỉ bật khi thành phần Open Stack (ví dụ `reme-ai`) yêu cầu HTTP endpoint.
-    Trả về `(base_url, shutdown_fn)`.
+    Các trường `usage` (`prompt_tokens: 0, total_tokens: 0`) là placeholder cho
+    local offline embeddings. Trả về `(base_url, shutdown_fn)`.
     """
     emb_model = model or LocalEmbeddingModel()
 
@@ -149,7 +152,7 @@ def start_local_embedding_server(
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path.rstrip("/") == "/health":
+            if urlsplit(self.path).path.rstrip("/") == "/health":
                 self._send_json(
                     200,
                     {
@@ -162,15 +165,54 @@ def start_local_embedding_server(
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path.rstrip("/") not in {"/v1/embeddings", "/embeddings"}:
+            if urlsplit(self.path).path.rstrip("/") not in {
+                "/v1/embeddings",
+                "/embeddings",
+            }:
                 self._send_json(404, {"error": "Not found"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                raw_input = payload.get("input", [])
-                texts = [raw_input] if isinstance(raw_input, str) else list(raw_input)
-                vectors, _ = emb_model.embed_sync([str(t) for t in texts])
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length header"})
+                return
+            if length < 0:
+                self._send_json(400, {"error": "Content-Length must be non-negative"})
+                return
+            if length > MAX_BODY_BYTES:
+                self._send_json(
+                    413,
+                    {"error": f"Request body exceeds {MAX_BODY_BYTES} bytes"},
+                )
+                return
+            try:
+                raw_body = self.rfile.read(length).decode("utf-8")
+                payload = json.loads(raw_body)
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json(400, {"error": "Malformed JSON body"})
+                return
+            if not isinstance(payload, dict) or "input" not in payload:
+                self._send_json(
+                    400, {"error": "Request JSON must be an object containing `input`"}
+                )
+                return
+            raw_input = payload["input"]
+            if isinstance(raw_input, str):
+                texts = [raw_input]
+            elif isinstance(raw_input, list) and all(
+                isinstance(item, str) for item in raw_input
+            ):
+                texts = raw_input
+            else:
+                self._send_json(
+                    400,
+                    {"error": "`input` must be a string or a list of strings"},
+                )
+                return
+            try:
+                vectors: list[list[float]] = (
+                    emb_model.embed_sync(texts)[0] if texts else []
+                )
                 self._send_json(
                     200,
                     {

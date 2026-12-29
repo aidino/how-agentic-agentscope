@@ -38,10 +38,10 @@ Mỗi chương đi theo một mạch thống nhất:
 
 Cả **Phần 1** (Ch 1–4: tiến hóa dự án *Travel Assistant* từ vòng lặp Agent đến Harness, Context/KV Cache và Hybrid RAG) lẫn **Phần 2** (Ch 5–10: `ReMe`, `TeamPipeline`/`SOPEngine`/`OpenJudge`, Self-Evolving `SKILL.md`, Agentic RL GRPO/GiGPO & YAML `Trinity-RFT`/`TuFT`, Embodied `SteeringMiddleware`/`PermissionEngine`, và Agent Infra `BubblewrapWorkspace` + SQLite + FastAPI `create_app`) đều đã hoàn chỉnh, kèm tài liệu tiếng Việt và kiểm thử offline/live trên `agentscope==2.0.13`.
 
-Để chạy hồi quy toàn bộ bộ kiểm thử offline của cả 10 chương (không tốn token sau khi cấu hình `.env` hoặc lọc bỏ test live):
+Để chạy hồi quy toàn bộ bộ kiểm thử offline của cả 10 chương (không tốn token; cờ `-k "not test_live_deepseek_smoke"` bỏ qua test smoke gọi DeepSeek trực tiếp trong `code/shared/tests/test_shared.py`):
 
 ```bash
-uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -v
+uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -k "not test_live_deepseek_smoke" -v
 ```
 
 ---
