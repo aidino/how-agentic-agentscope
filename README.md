@@ -29,7 +29,7 @@ Mỗi chương đi theo một mạch thống nhất:
 | Ch 6 | Cộng tác Đa Agent | `TeamPipeline`, `GoalPipeline`, `SOPEngine`, `A2AAgent`, `OpenJudge`, kiến trúc `AgentTeams` | `code/chapter06/` | ✅ |
 | Ch 7 | Agent Tự tiến hóa | Hot-reload `Skill` (`SKILL.md`), `ReMe`, `OpenJudge`, `TracingMiddleware` | `code/chapter07/` | ✅ |
 | Ch 8 | Agentic RL | Rollout trajectories, `OpenJudge` reward, GRPO vs GiGPO, YAML chuẩn `Trinity-RFT` / `TuFT` | `code/chapter08/` | ✅ |
-| Ch 9 | Embodied Agent | High-level Planner, `SteeringMiddleware`, `PermissionEngine`, Tabletop Kitchen Sim 2D, `RealtimeAgent` | `code/chapter09/` | ⬜ |
+| Ch 9 | Embodied Agent | High-level Planner, `SteeringMiddleware`, `PermissionEngine`, Tabletop Kitchen Sim 2D, `RealtimeAgent` | `code/chapter09/` | ✅ |
 | Ch 10 | Agent Infra | `BubblewrapWorkspace`, SQLite checkpoint (`storage-sql`), `TaskCreate`/`TaskUpdate`, FastAPI `create_app` | `code/chapter10/` | ⬜ |
 
 ---
