@@ -8,6 +8,7 @@ from shared.config import (
     create_deepseek_model,
     has_deepseek_api_key,
     load_deepseek_credential,
+    read_env_value,
 )
 from shared.embeddings import (
     DEFAULT_LOCAL_EMBEDDING_MODEL,
@@ -31,5 +32,6 @@ __all__ = [
     "format_trace_markdown",
     "has_deepseek_api_key",
     "load_deepseek_credential",
+    "read_env_value",
     "start_local_embedding_server",
 ]

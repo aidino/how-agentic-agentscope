@@ -16,7 +16,16 @@ _PLACEHOLDER_KEY = "your_deepseek_api_key_here"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 
 
-def _read_env_value(
+__all__ = [
+    "DEFAULT_DEEPSEEK_MODEL",
+    "create_deepseek_model",
+    "has_deepseek_api_key",
+    "load_deepseek_credential",
+    "read_env_value",
+]
+
+
+def read_env_value(
     key: str,
     env_path: Path | None = None,
     *,
@@ -50,7 +59,7 @@ def _read_env_value(
 
 def _read_api_key(env_path: Path | None = None) -> str:
     """Đọc DEEPSEEK_API_KEY mà không làm rò rỉ giá trị."""
-    return _read_env_value(
+    return read_env_value(
         "DEEPSEEK_API_KEY",
         env_path=env_path,
         reject_value=_PLACEHOLDER_KEY,
@@ -94,7 +103,7 @@ def create_deepseek_model(
     credential = load_deepseek_credential(env_path=env_path)
     resolved_model = (
         model
-        or _read_env_value("DEEPSEEK_MODEL", env_path=env_path)
+        or read_env_value("DEEPSEEK_MODEL", env_path=env_path)
         or DEFAULT_DEEPSEEK_MODEL
     )
     parameters: DeepSeekChatModel.Parameters | None = None

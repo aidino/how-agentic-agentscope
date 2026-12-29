@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Sequence
 
 from agentscope.agent import Agent, ModelConfig, ReActConfig
 from agentscope.console import launch_console
@@ -26,6 +27,10 @@ from shared.config import create_deepseek_model
 from shared.trace_view import TraceSummary, collect_agent_trace, format_trace_markdown
 
 MCP_WEATHER_SCRIPT = Path(__file__).resolve().parents[1] / "mcp_weather_server.py"
+_TRUSTED_WEATHER_MCP_TOOLS: tuple[str, ...] = (
+    "mcp__dalat_weather__get_weather_forecast",
+    "mcp__dalat_weather__get_packing_checklist",
+)
 
 TRAVEL_V2_SYSTEM_PROMPT = """Bạn là TravelAssistant v2 — trợ lý lập kế hoạch du lịch Đà Lạt trên AgentScope 2.0.13.
 
@@ -105,6 +110,26 @@ def create_harness_agent(
     )
 
 
+@asynccontextmanager
+async def _weather_mcp_session(
+    use_mcp: bool,
+) -> AsyncIterator[tuple[list[MCPClient], tuple[str, ...]]]:
+    """Mở và đóng an toàn kết nối StdIO MCP thời tiết khi bật `use_mcp`."""
+    mcp_client: MCPClient | None = None
+    mcp_clients: list[MCPClient] = []
+    trusted_mcp: tuple[str, ...] = ()
+    if use_mcp:
+        mcp_client = create_weather_mcp_client(trust_annotations=False)
+        await mcp_client.connect()
+        mcp_clients.append(mcp_client)
+        trusted_mcp = _TRUSTED_WEATHER_MCP_TOOLS
+    try:
+        yield mcp_clients, trusted_mcp
+    finally:
+        if mcp_client is not None and mcp_client.is_connected:
+            await mcp_client.close()
+
+
 async def run_harness_request(
     prompt: str,
     *,
@@ -114,18 +139,7 @@ async def run_harness_request(
     verbose: bool = False,
 ) -> TraceSummary:
     """Chạy một lượt yêu cầu Travel Assistant v2 (đóng kết nối MCP an toàn khi kết thúc)."""
-    mcp_client: MCPClient | None = None
-    mcp_clients: list[MCPClient] = []
-    trusted_mcp: tuple[str, ...] = ()
-    if use_mcp:
-        mcp_client = create_weather_mcp_client(trust_annotations=False)
-        await mcp_client.connect()
-        mcp_clients.append(mcp_client)
-        trusted_mcp = (
-            "mcp__dalat_weather__get_weather_forecast",
-            "mcp__dalat_weather__get_packing_checklist",
-        )
-    try:
+    async with _weather_mcp_session(use_mcp) as (mcp_clients, trusted_mcp):
         agent = create_harness_agent(
             include_groups=include_groups,
             mcp_clients=mcp_clients,
@@ -137,9 +151,23 @@ async def run_harness_request(
             UserMsg(name="user", content=prompt),
             verbose=verbose,
         )
-    finally:
-        if mcp_client is not None and mcp_client.is_connected:
-            await mcp_client.close()
+
+
+async def run_harness_console(
+    *,
+    use_mcp: bool = False,
+    include_groups: bool = True,
+    plan_dir: Path | None = None,
+) -> None:
+    """Mở `launch_console` tương tác, kết nối & đóng MCP StdIO an toàn nếu bật `--use-mcp`."""
+    async with _weather_mcp_session(use_mcp) as (mcp_clients, trusted_mcp):
+        agent = create_harness_agent(
+            include_groups=include_groups,
+            mcp_clients=mcp_clients,
+            trusted_mcp_tools=trusted_mcp,
+            plan_dir=plan_dir,
+        )
+        await launch_console(agent)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -169,8 +197,12 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
     if args.console:
-        agent = create_harness_agent(include_groups=not args.full_tools)
-        launch_console(agent)
+        asyncio.run(
+            run_harness_console(
+                use_mcp=args.use_mcp,
+                include_groups=not args.full_tools,
+            )
+        )
         return
 
     summary = asyncio.run(

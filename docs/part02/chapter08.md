@@ -169,7 +169,7 @@ code/chapter08/
 ├── configs/
 │   └── tuft_rl_job.yaml           # YAML chuẩn TuFT v0.2.2 cho on-policy RL
 └── tests/
-    ├── test_ch08_offline.py       # 6 unit test xác định (0 LLM token)
+    ├── test_ch08_offline.py       # 7 unit test xác định (0 LLM token)
     └── test_ch08_live.py          # 2 kịch bản live DeepSeek (G=4 Calc + G=3 Returns)
 ```
 

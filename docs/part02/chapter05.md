@@ -433,7 +433,7 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 ## 6. Góc nhìn Production & Bẫy thường gặp
 
 1. **Rò rỉ `scope` & danh tính người dùng:** Trong `build_feya_memory_tools()`, `default_entity` được ghim trong closure ở tool ghi (`record_temporal_event`) và cấp quyền tường minh bằng `PermissionContext(mode=PermissionMode.DEFAULT, allow_rules={...})` để chạy headless không bị treo ở trạng thái `ASK`. Tuyệt đối không cho phép LLM tự truyền `user_id` của người khác.
-2. **Chi phí dò tool khi thiếu danh sách schema:** Kịch bản 1 tốn 7.200 tokens do Agent phải tự đoán tên `attribute`. Trước khi lên production, cung cấp enum/danh mục khóa hợp lệ ngay trong mô tả tool hoặc tool `list_memory_keys()`.
+2. **Chi phí dò tool khi thiếu danh sách schema:** Kịch bản 1 tốn 7.176 input tokens do Agent phải tự đoán tên `attribute`. Trước khi lên production, cung cấp enum/danh mục khóa hợp lệ ngay trong mô tả tool hoặc tool `list_memory_keys()`.
 3. **Trùng lặp/lệch đồng hồ (`wall-clock` vs `effective_at`):** Luôn truyền mốc `current_date` rõ ràng vào system prompt hoặc context snapshot, tránh để LLM tự lấy ngày hệ thống mâu thuẫn với bộ test tái lập.
 4. **Đừng chạy `delete` vật lý trên bảng thời gian:** Nếu xóa dòng mới nhất (`10 phút`), dòng cũ (`20 phút`) sẽ *"đội mồ sống dậy"*. Luôn dùng bản ghi `status="retracted"`.
 5. **Xử lý `ReMeMiddleware` khi ứng dụng tắt:** Middleware không có vòng đời do framework tự đóng; luôn gọi `await mw.close()` trong `finally`.
@@ -455,7 +455,7 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 ### Câu hỏi tự kiểm tra
 1. Dựa vào `data/feya_history.json`, hãy tìm **một** ngày `effective_at` khiến `query_applicable()` và `query_naive_latest_received()` cho **cùng** đáp án, và **một** ngày cho đáp án **khác nhau**. Vì sao chỉ test ngày thứ nhất là không đủ?
 2. Nếu background consolidation đang nén bản ghi `v2` nhưng người dùng vừa cập nhật lên `v3`, `commit_if_unchanged()` xử lý thế nào? Giả sử ghi DB thành công nhưng Agent vẫn dùng snapshot `USER.md` cũ trong bộ nhớ phiên, bạn xử lý ra sao?
-3. Vì sao `EVAL-02` và `EVAL-05` có `Token F1` chỉ `~0.24` nhưng `OpenJudge` đều chấm `4.0/5.0`? Thiết kế thêm trường hợp nào có thể khiến `OpenJudge` chấm *cao oan*?
+3. Vì sao `EVAL-02` (`Token F1` `0.1783`, `OpenJudge` `5.0/5.0`) và `EVAL-05` (`Token F1` `0.2065`, `OpenJudge` `3.0/5.0`) có `Token F1` rất thấp nhưng vẫn đạt ngưỡng `OpenJudge >= 3.0/5.0`? Thiết kế thêm trường hợp nào có thể khiến `OpenJudge` chấm *cao oan*?
 4. Trong kịch bản `CH05-LIVE-1`, vì sao `TEMPORAL` gọi tới 7 lượt tool? Đề xuất thay đổi nhỏ nhất trong `main.py` để giảm xuống tối đa 2 lượt gọi mà vẫn giữ nguyên độ chính xác.
 5. Nếu bạn triển khai `configs/tuft_memory_writer.yaml` trên GPU 24 GB, vì sao nên giữ `capabilities: [training]` thay vì mặc định `[training, sampling]`?
 

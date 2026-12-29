@@ -10,35 +10,12 @@ Lưu ý tương thích & an toàn:
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any, Literal
 
-from dotenv import dotenv_values
-
-from shared.config import DEFAULT_DEEPSEEK_MODEL, load_deepseek_credential
+from shared.config import DEFAULT_DEEPSEEK_MODEL, load_deepseek_credential, read_env_value
 
 DEEPSEEK_OPENAI_BASE_URL = "https://api.deepseek.com"
-_REPO_ROOT = Path(__file__).resolve().parents[3]
-
-
-def _resolve_deepseek_model(model_name: str | None = None, env_path: Path | None = None) -> str:
-    """Đọc `DEEPSEEK_MODEL` theo thứ tự ưu tiên: tham số > `env_path` > `os.environ` > `.env` > mặc định."""
-    if model_name:
-        return model_name
-    if env_path is not None and env_path.is_file():
-        val = str(dotenv_values(env_path).get("DEEPSEEK_MODEL") or "").strip()
-        if val:
-            return val
-    from_env = str(os.environ.get("DEEPSEEK_MODEL") or "").strip()
-    if from_env:
-        return from_env
-    default_env = _REPO_ROOT / ".env"
-    if default_env.is_file():
-        val = str(dotenv_values(default_env).get("DEEPSEEK_MODEL") or "").strip()
-        if val:
-            return val
-    return DEFAULT_DEEPSEEK_MODEL
 
 
 def create_openjudge_deepseek_model(
@@ -51,7 +28,11 @@ def create_openjudge_deepseek_model(
     from openjudge.models.openai_chat_model import OpenAIChatModel
 
     credential = load_deepseek_credential(env_path=env_path)
-    resolved_model = _resolve_deepseek_model(model_name=model_name, env_path=env_path)
+    resolved_model = (
+        model_name
+        or read_env_value("DEEPSEEK_MODEL", env_path=env_path)
+        or DEFAULT_DEEPSEEK_MODEL
+    )
     return OpenAIChatModel(
         model=resolved_model,
         api_key=credential.api_key.get_secret_value(),

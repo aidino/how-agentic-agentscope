@@ -447,6 +447,7 @@ async def test_service_app_health_and_routes(tmp_path: Path) -> None:
     db_path = tmp_path / "service.db"
     work_dir = tmp_path / "service_work"
     app = build_workbench_app(db_path=db_path, work_dir=work_dir)
+    assert app.state.allowed_stdio_commands == frozenset()
 
     headers = {"X-User-ID": "hoc-vien-ch10"}
     async with app.router.lifespan_context(app):

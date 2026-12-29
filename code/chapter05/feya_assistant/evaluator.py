@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
 
-from shared.config import DEFAULT_DEEPSEEK_MODEL, _read_env_value, load_deepseek_credential
+from shared.config import DEFAULT_DEEPSEEK_MODEL, load_deepseek_credential, read_env_value
 
 DEEPSEEK_OPENAI_BASE_URL = "https://api.deepseek.com"
 _TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
@@ -59,7 +59,7 @@ def create_openjudge_deepseek_model(
     credential = load_deepseek_credential(env_path=env_path)
     resolved_model = (
         model_name
-        or _read_env_value("DEEPSEEK_MODEL", env_path=env_path)
+        or read_env_value("DEEPSEEK_MODEL", env_path=env_path)
         or DEFAULT_DEEPSEEK_MODEL
     )
     return OpenAIChatModel(

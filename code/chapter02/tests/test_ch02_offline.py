@@ -370,3 +370,53 @@ async def test_default_plan_dir_is_gitignored_outputs() -> None:
     expected_dir = (DEFAULT_DATA_DIR.parent / "outputs" / "plans").resolve()
     assert read_plan_tool._plan_dir == expected_dir
     assert save_plan_tool._plan_dir == expected_dir
+
+
+async def test_console_helper_wires_and_closes_mcp(monkeypatch) -> None:
+    """`run_harness_console(use_mcp=True)` kết nối MCP, truyền vào agent và đóng sạch kể cả khi lỗi."""
+    import pytest
+
+    from chapter02.travel_assistant import main as ch02_main
+
+    captured: dict[str, object] = {}
+    sentinel_agent = object()
+    real_create_client = ch02_main.create_weather_mcp_client
+
+    def _spy_create_client(*, trust_annotations: bool = False) -> MCPClient:
+        client = real_create_client(trust_annotations=trust_annotations)
+        captured["client"] = client
+        return client
+
+    def _fake_create_harness_agent(**kwargs):
+        captured["agent_kwargs"] = kwargs
+        return sentinel_agent
+
+    async def _fake_launch_console(agent) -> None:
+        captured["console_agent"] = agent
+        client: MCPClient = captured["client"]  # type: ignore[assignment]
+        captured["connected_during_console"] = client.is_connected
+        if captured.get("raise_in_console"):
+            raise RuntimeError("simulated console abort")
+
+    monkeypatch.setattr(ch02_main, "create_weather_mcp_client", _spy_create_client)
+    monkeypatch.setattr(ch02_main, "create_harness_agent", _fake_create_harness_agent)
+    monkeypatch.setattr(ch02_main, "launch_console", _fake_launch_console)
+
+    # 1) Luồng thành công: MCP đang kết nối trong launch_console và đóng sạch sau đó
+    await ch02_main.run_harness_console(use_mcp=True, include_groups=False)
+    client_ok: MCPClient = captured["client"]  # type: ignore[assignment]
+    agent_kwargs = captured["agent_kwargs"]  # type: ignore[assignment]
+    assert captured["console_agent"] is sentinel_agent
+    assert captured["connected_during_console"] is True
+    assert agent_kwargs["mcp_clients"] == [client_ok]
+    assert "mcp__dalat_weather__get_weather_forecast" in agent_kwargs["trusted_mcp_tools"]
+    assert "mcp__dalat_weather__get_packing_checklist" in agent_kwargs["trusted_mcp_tools"]
+    assert agent_kwargs["include_groups"] is False
+    assert client_ok.is_connected is False
+
+    # 2) Luồng lỗi: launch_console ném exception vẫn phải đóng MCP client trong finally
+    captured["raise_in_console"] = True
+    with pytest.raises(RuntimeError, match="simulated console abort"):
+        await ch02_main.run_harness_console(use_mcp=True)
+    client_err: MCPClient = captured["client"]  # type: ignore[assignment]
+    assert client_err.is_connected is False

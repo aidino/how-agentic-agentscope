@@ -83,7 +83,7 @@ Ngoài ra, mọi báo cáo kiểm duyệt phải gắn **mã băm nội dung (`s
 | Chuỗi mốc kiểm chứng & bàn giao sạch | Tự viết state machine `pending/running/awaiting/completed/failed`, attempt budget, persistence | **`SOP`, `SOPEngine`, `SOPStep`, `SOPStepBase`** (`agentscope.sop`) | `studio/sop_workflow.py`, `labs/lab6_3_sop_milestones.py` |
 | Gọi Agent chuyên biệt qua mạng | Tự cài HTTP/SSE, ánh xạ `context_id`/`task_id`, chuyển đổi Part ↔ Content Block | **`A2AAgent` + `A2AAgentState`** (`agentscope.agent`, cần extra `agentscope[a2a]`) | Phân tích `.venv` & bảng lựa chọn production |
 | Thay VLM thẩm định chất lượng | Tự viết prompt giám khảo, parse JSON, xử lý lỗi API/rate limit | **`OpenJudge` (`py-openjudge==0.2.5`)**: `SyntaxCheckGrader`, `CodeStyleGrader`, `ResponseCompletenessGrader`, `InstructionFollowingGrader`, `CodeBugDetectionGrader` | `studio/critic.py` |
-| Đối chiếu chéo tài liệu ↔ code + hash | Tự parse AST, trích code fence, chạy subprocess có timeout, băm SHA-256 | Tool `run_reconcile_check` bọc `reconcile_artifacts()` (`is_read_only=True`) | `studio/reconciler.py`, `labs/lab6_4_reconciliation.py` |
+| Đối chiếu chéo tài liệu ↔ code + hash | Tự parse AST, trích code fence, chạy subprocess có timeout, băm SHA-256 | Tool `run_reconcile_check` bọc `reconcile_artifacts()` (`is_read_only=False`, cấp `ALLOW` có phạm vi dưới `PermissionMode.DEFAULT`) | `studio/reconciler.py`, `labs/lab6_4_reconciliation.py` |
 | Đội Agent đa container có UI & bảo mật key | Tự dựng IM room, gateway giữ API key, object storage chung, K8s CRD | **`AgentTeams`** (`agentscope-ai/AgentTeams`) | Mổ xẻ kiến trúc ở Mục 3.4 |
 
 ### 3.1. Mổ xẻ `TeamPipeline` bên trong `.venv` (`_team_pipeline.py`)
@@ -224,7 +224,7 @@ code/chapter06/
 │   ├── lab6_3_sop_milestones.py           # Milestone gate chặn/thử lại trong SOPEngine
 │   └── lab6_4_reconciliation.py           # Bắt lệch limit_calls vs rate_limit + đổi SHA-256
 └── tests/
-    ├── test_ch06_offline.py               # 8 test offline (0 token)
+    ├── test_ch06_offline.py               # 11 test offline (0 token)
     └── test_ch06_live.py                  # 3 kịch bản live DeepSeek + OpenJudge
 ```
 
@@ -310,7 +310,7 @@ class HandoffSession:
 ### 4.3. Lệnh chạy kiểm thử & từng bài lab
 
 ```bash
-# 1. Chạy 8 bài kiểm thử offline (0 LLM token)
+# 1. Chạy 11 bài kiểm thử offline (0 LLM token)
 uv run pytest code/chapter06/tests/test_ch06_offline.py -v
 
 # 2. Chạy trọn bộ offline + 3 kịch bản live DeepSeek & OpenJudge

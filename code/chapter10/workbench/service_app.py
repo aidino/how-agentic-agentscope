@@ -19,6 +19,7 @@ def build_workbench_app(
     *,
     title: str = "Agent Workbench",
     enable_scheduler: bool = False,
+    allowed_stdio_commands: list[str] | None = None,
     extra_agent_middlewares: Any | None = None,
 ) -> FastAPI:
     """Dựng ứng dụng FastAPI trực tiếp bằng `agentscope.app.create_app`.
@@ -28,6 +29,7 @@ def build_workbench_app(
     - `message_bus`: `InMemoryMessageBus` (chỉ dùng cho 1 tiến trình; production dùng `RedisMessageBus`).
     - `workspace_manager`: `LocalWorkspaceManager` (không cần tải bootstrap qua mạng).
     - `enable_channel_worker=False`: tắt kết nối dài tới bot platform trong chế độ workbench cục bộ.
+    - `allowed_stdio_commands`: mặc định `[]` (deny-by-default) để chặn đăng ký lệnh stdio tùy ý.
     """
     resolved_db = Path(db_path).resolve()
     resolved_work = Path(work_dir).resolve()
@@ -49,6 +51,9 @@ def build_workbench_app(
         workspace_manager=workspace_manager,
         enable_channel_worker=False,
         enable_scheduler=enable_scheduler,
+        allowed_stdio_commands=(
+            [] if allowed_stdio_commands is None else allowed_stdio_commands
+        ),
         extra_agent_middlewares=extra_agent_middlewares,
         title=title,
     )

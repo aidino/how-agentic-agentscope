@@ -12,7 +12,7 @@ dependencies = [
     "agentscope==2.0.13",
     "python-dotenv>=1.0.1",
     "tiktoken>=0.8.0",
-    "mcp>=1.0.0",
+    "mcp>=2.0.0",
 ]
 
 [project.optional-dependencies]

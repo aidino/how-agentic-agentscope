@@ -23,7 +23,8 @@ algorithm:
     # `omega` trong Trinity-RFT tương ứng với `alpha` trong `chapter08.rl.advantages`
     omega: 0.5
     gamma: 0.9
-    fnorm: std
+    # Mặc định Trinity-RFT v0.6.0 (RLOO-style); có thể đổi sang 'std' khi repeat_times lớn với verifiable reward không nhiễu
+    fnorm: none
     epsilon: 1e-6
     step_reward_key: step_reward
     env_state_hash_key: env_state_hash

@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+
+# Tránh lỗi `hf-xet==1.8.2` (`os error 17`) khi tải model ONNX lần đầu — đặt trước mọi import liên quan.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 import threading
 import time
 from collections.abc import Callable
@@ -19,7 +22,7 @@ from agentscope.embedding import (
     EmbeddingUsage,
 )
 
-from shared.config import _read_env_value
+from shared.config import read_env_value
 
 DEFAULT_LOCAL_EMBEDDING_MODEL = (
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -74,7 +77,7 @@ class LocalEmbeddingModel(EmbeddingModelBase[str]):
     ) -> None:
         resolved_model = (
             model
-            or _read_env_value("LOCAL_EMBEDDING_MODEL", env_path=env_path)
+            or read_env_value("LOCAL_EMBEDDING_MODEL", env_path=env_path)
             or DEFAULT_LOCAL_EMBEDDING_MODEL
         )
         resolved_dims = (
@@ -99,8 +102,6 @@ class LocalEmbeddingModel(EmbeddingModelBase[str]):
         if self._engine is None:
             with self._engine_lock:
                 if self._engine is None:
-                    # Tránh lỗi `hf-xet==1.8.2` (`os error 17`) khi tải model ONNX lần đầu
-                    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
                     from fastembed import TextEmbedding
 
                     self._engine = TextEmbedding(model_name=self.model)
