@@ -92,7 +92,8 @@ async def run_editorial_team(
     cache_hit_tokens = 0
     reply_ends = 0
     events: list[str] = []
-    current_text_parts: list[str] = []
+    # Khóa theo (reply_id, block_id) để các stream member chạy song song không trộn lẫn chunk text.
+    text_blocks: dict[tuple[str, str], list[str]] = {}
 
     t0 = time.perf_counter()
     async for evt in pipeline.reply_stream(UserMsg(name="user", content=brief_text)):
@@ -117,17 +118,30 @@ async def run_editorial_team(
             if verbose:
                 print(f"[team-tool] {evt.tool_call_name}")
         elif isinstance(evt, TextBlockStartEvent):
-            current_text_parts = []
+            key = (evt.reply_id, evt.block_id)
+            if not evt.continues_text or key not in text_blocks:
+                text_blocks[key] = []
         elif isinstance(evt, TextBlockDeltaEvent):
-            current_text_parts.append(evt.delta)
+            key = (evt.reply_id, evt.block_id)
+            text_blocks.setdefault(key, []).append(evt.delta)
         elif isinstance(evt, ReplyEndEvent):
             reply_ends += 1
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    final_text = "".join(current_text_parts).strip()
-    if not final_text and pipeline.leader.state.context:
-        last_msg = pipeline.leader.state.context[-1]
-        final_text = last_msg.get_text_content()
+    final_text = ""
+    # Ưu tiên tin nhắn assistant cuối trong context của Leader (tránh lẫn output worker).
+    for msg in reversed(pipeline.leader.state.context):
+        if getattr(msg, "role", None) == "assistant":
+            candidate = msg.get_text_content().strip()
+            if candidate:
+                final_text = candidate
+                break
+    if not final_text:
+        for parts in reversed(list(text_blocks.values())):
+            candidate = "".join(parts).strip()
+            if candidate:
+                final_text = candidate
+                break
 
     return {
         "turns": turns,

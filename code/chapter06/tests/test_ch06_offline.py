@@ -395,3 +395,137 @@ def test_collaboration_tax_and_handoff_session_offline() -> None:
     assert session.active_member == "Reviewer"
     assert session.last_package == pkg
     assert len(session.history) == 1
+
+
+@pytest.mark.asyncio
+async def test_reconcile_tool_requires_explicit_allow_rule(tmp_path: Path) -> None:
+    """`run_reconcile_check` chạy subprocess code do LLM sinh -> bắt buộc `is_read_only=False` và allow_rules."""
+    from agentscope.permission import PermissionEngine
+
+    from chapter06.studio.agents import create_editor_in_chief, create_reviewer
+
+    stub = _ScriptedModel([])
+    for factory in (create_editor_in_chief, create_reviewer):
+        agent = factory(tmp_path, model=stub)
+        tool = await agent.toolkit.get_tool("run_reconcile_check")
+        assert tool is not None
+        assert tool.is_read_only is False
+
+        pctx = agent.state.permission_context
+        assert pctx.mode is PermissionMode.DEFAULT
+        assert "run_reconcile_check" in pctx.allow_rules
+        assert any(
+            r.behavior is PermissionBehavior.ALLOW
+            for r in pctx.allow_rules["run_reconcile_check"]
+        )
+
+        # Kiểm chứng PermissionEngine không trả ALLOW khi bỏ allow_rules (chứng minh không lọt fast path read-only)
+        empty_engine = PermissionEngine(PermissionContext(mode=PermissionMode.DEFAULT))
+        decision_without_rule = await empty_engine.check_permission(
+            tool=tool,
+            tool_input={"doc_rel_path": "article.md", "code_rel_path": "rate_limiter.py"},
+        )
+        assert decision_without_rule.behavior is not PermissionBehavior.ALLOW
+
+        allowed_engine = PermissionEngine(pctx)
+        decision_with_rule = await allowed_engine.check_permission(
+            tool=tool,
+            tool_input={"doc_rel_path": "article.md", "code_rel_path": "rate_limiter.py"},
+        )
+        assert decision_with_rule.behavior is PermissionBehavior.ALLOW
+
+
+def test_reconciler_word_boundary_and_no_global_snippet_masking(tmp_path: Path) -> None:
+    """1) `try_acquire` không che lấp `acquire` trong `undocumented_symbols`.
+    2) Local stub `def limit_calls(): pass` trong snippet KHÔNG che giấu import/claim `limit_calls`.
+    """
+    from chapter06.studio.reconciler import reconcile_artifacts
+
+    code_file = tmp_path / "rate_limiter.py"
+    code_file.write_text(
+        '''"""Module kiểm thử."""
+
+
+def try_acquire() -> bool:
+    return True
+
+
+def acquire() -> float:
+    return 0.0
+''',
+        encoding="utf-8",
+    )
+
+    # Case 1: chỉ nhắc `try_acquire`, thiếu `acquire` -> phải báo `acquire` trong undocumented_symbols
+    doc_partial = tmp_path / "partial.md"
+    doc_partial.write_text(
+        """# API
+
+Dùng hàm `try_acquire()` để lấy token nhanh.
+""",
+        encoding="utf-8",
+    )
+    partial_report = reconcile_artifacts(doc_partial, code_file, run_code_check=False)
+    assert partial_report["ok"] is True
+    assert "acquire" in partial_report["undocumented_symbols"]
+    assert "try_acquire" not in partial_report["undocumented_symbols"]
+
+    # Case 2: doc vừa tự định nghĩa stub `def limit_calls(): pass` vừa import/gọi từ module -> vẫn phải FAIL
+    doc_masked = tmp_path / "masked.md"
+    doc_masked.write_text(
+        """# API
+
+Gọi hàm `limit_calls()` để giới hạn tốc độ.
+
+```python
+from rate_limiter import limit_calls
+print(limit_calls())
+```
+
+```python
+def limit_calls():
+    pass
+```
+""",
+        encoding="utf-8",
+    )
+    masked_report = reconcile_artifacts(doc_masked, code_file, run_code_check=False)
+    assert masked_report["ok"] is False
+    assert "limit_calls" in masked_report["missing_in_code"]
+
+
+@pytest.mark.asyncio
+async def test_run_editorial_team_handles_interleaved_text_blocks() -> None:
+    """Stream text block xen kẽ giữa member và leader không làm hỏng `final_text`."""
+    from agentscope.event import TextBlockDeltaEvent, TextBlockStartEvent
+    from agentscope.message import AssistantMsg
+    from agentscope.state import AgentState
+
+    from chapter06.studio.team_workflow import run_editorial_team
+
+    class _FakeLeader:
+        def __init__(self, context: list[Msg]) -> None:
+            self.state = AgentState(context=context)
+
+    class _InterleavedPipeline:
+        def __init__(self, context: list[Msg]) -> None:
+            self.leader = _FakeLeader(context)
+
+        async def reply_stream(self, inputs: Msg) -> AsyncGenerator[Any, None]:
+            yield TextBlockStartEvent(reply_id="member-1", block_id="b-m")
+            yield TextBlockDeltaEvent(reply_id="member-1", block_id="b-m", delta="Member ")
+            yield TextBlockStartEvent(reply_id="leader-1", block_id="b-l")
+            yield TextBlockDeltaEvent(reply_id="leader-1", block_id="b-l", delta="Leader ")
+            yield TextBlockDeltaEvent(reply_id="member-1", block_id="b-m", delta="noise")
+            yield TextBlockDeltaEvent(reply_id="leader-1", block_id="b-l", delta="summary")
+
+    # Fallback keyed by (reply_id, block_id) khi leader context trống
+    res_fallback = await run_editorial_team(_InterleavedPipeline([]), "brief")
+    assert res_fallback["final_text"] == "Leader summary"
+
+    # Ưu tiên tin nhắn assistant cuối trong leader.state.context dù stream cuối là member noise
+    res_ctx = await run_editorial_team(
+        _InterleavedPipeline([AssistantMsg(name="EditorInChief", content="Chốt từ context Leader.")]),
+        "brief",
+    )
+    assert res_ctx["final_text"] == "Chốt từ context Leader."

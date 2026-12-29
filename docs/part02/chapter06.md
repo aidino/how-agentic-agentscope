@@ -96,7 +96,7 @@ flowchart TB
     L -- "TeamAssign(member, prompt)\n[external tool, ALLOW]" --> P{"TeamPipeline._run_assignments"}
     P -- "song song giữa các member khác nhau\ntuần tự nếu cùng 1 member" --> R["Researcher\n(chỉ đọc, context riêng)"]
     P --> W["EngineerWriter\n(write_workspace_file bị jail\nallow_rules dưới DEFAULT)"]
-    P --> V["Reviewer\n(chỉ đọc + run_reconcile_check)"]
+    P --> V["Reviewer\n(không ghi tệp + run_reconcile_check\nis_read_only=False, ALLOW)"]
     R -. "chỉ final reply -> ToolResultBlock\n(sắp lại đúng thứ tự gọi)" .-> L
     W -. "chỉ final reply -> ToolResultBlock" .-> L
     V -. "chỉ final reply -> ToolResultBlock" .-> L
@@ -232,7 +232,7 @@ code/chapter06/
 
 - Mọi workspace đầu ra mặc định đặt dưới `code/chapter06/outputs/` (đã có trong `.gitignore` bằng dòng `code/**/outputs/`), tuyệt đối **không** ghi vào `code/chapter06/data/`.
 - `resolve_within_workspace()` chặn mọi đường dẫn tuyệt đối hoặc `../` thoát khỏi workspace.
-- Mọi agent có quyền ghi (`EngineerWriter`) chạy ở `PermissionMode.DEFAULT` kèm `allow_rules` tường minh chỉ cho `write_workspace_file` (`PermissionBehavior.ALLOW`), đảm bảo chạy headless không bị treo chờ người dùng bấm xác nhận (`ASK`). `Researcher` và `Reviewer` chỉ được cấp tool **chỉ đọc**.
+- Mọi agent có quyền ghi hoặc thực thi mã đều chạy ở `PermissionMode.DEFAULT` kèm `allow_rules` tường minh (`PermissionBehavior.ALLOW`), đảm bảo chạy headless không bị treo chờ xác nhận (`ASK`): `EngineerWriter` được cấp `write_workspace_file`, còn `EditorInChief` và `Reviewer` (không có tool ghi tệp) được cấp `run_reconcile_check` — công cụ này được đánh dấu **`is_read_only=False`** vì `reconcile_artifacts(..., run_code_check=True)` gọi `subprocess.run([sys.executable, ...])` trên mã Python do LLM sinh (ở studio học tập bước này chạy cục bộ chưa sandbox; sang Chương 10 sẽ cô lập bằng `BubblewrapWorkspace`). Riêng `Researcher` chỉ dùng các tool **chỉ đọc**.
 
 ### 4.2. Mổ xẻ 4 mảnh ghép mã nguồn trọng yếu
 
@@ -242,11 +242,11 @@ Thay vì giấu API sau một lớp wrapper dày, các file trong `code/chapter0
 
 ```python
 return TeamPipeline(
-    leader=leader,          # EditorInChief: chỉ đọc + run_reconcile_check (+ TeamAssign)
+    leader=leader,          # EditorInChief: đọc tệp + run_reconcile_check [is_read_only=False, ALLOW] (+ TeamAssign)
     members=[
         TeamMember(agent=researcher, description="...Chỉ đọc, không tạo tệp."),
         TeamMember(agent=writer, description="...write_workspace_file trong workspace."),
-        TeamMember(agent=reviewer, description="...run_reconcile_check độc lập."),
+        TeamMember(agent=reviewer, description="...run_reconcile_check [is_read_only=False, ALLOW] độc lập."),
     ],
     reset_members=True,     # Xóa state.context & state.summary sau ReplyEndEvent của Leader
 )
@@ -442,7 +442,7 @@ Hash doc thay đổi: ab7613a496f0 -> 3e4544add41e
 ### 6.2. Checklist triển khai production (bẫy đã kiểm chứng)
 
 - [ ] **Cấp đủ `max_tokens` cho worker ghi tệp:** Đặt `max_tokens=2000` cho worker tạo 2 tệp qua `write_workspace_file` dễ cắt cụt JSON đối số. Cấp dư (`>= 4096`) hoặc tách mỗi lệnh gọi 1 tệp.
-- [ ] **Phân biệt tool chỉ đọc và tool ghi + jail workspace:** Cấp `write_workspace_file` duy nhất cho worker sản xuất kèm `allow_rules` tường minh dưới `PermissionMode.DEFAULT`; giữ `Reviewer` chỉ đọc để tránh sửa trộm bài khi đang chấm.
+- [ ] **Phân biệt tool chỉ đọc, tool ghi & tool thực thi mã + jail workspace:** Cấp `write_workspace_file` duy nhất cho worker sản xuất; giữ `Reviewer` và `EditorInChief` không có quyền ghi tệp và đánh dấu `run_reconcile_check` là `is_read_only=False` kèm `allow_rules` tường minh dưới `PermissionMode.DEFAULT` (sandbox hóa bằng `BubblewrapWorkspace` khi lên production ở Ch 10).
 - [ ] **Chốt kiểm chứng xác định trước LLM judge:** Chạy `reconcile_artifacts` (AST + runtime + tên API) trước khi gọi LLM Critic để không đốt token chấm một file còn lỗi cú pháp hoặc lệch tên hàm.
 - [ ] **Phân biệt API công khai vs helper nội bộ & stdlib khi đối chiếu:** Nếu công cụ kiểm tra tự động sinh false positive (như `asyncio.Lock()`, `time.time()`, `_refill()`), đội Agent sẽ rơi vào vòng sửa lặp vô nghĩa và chạm trần `max_iters`.
 - [ ] **Đưa đủ mọi tệp sản phẩm cho giám khảo & gắn SHA-256:** Báo cáo Critic hay Reconciliation chỉ có giá trị trên đúng cặp hash `(doc_sha256, code_sha256)` đã chấm.

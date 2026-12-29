@@ -216,17 +216,11 @@ def reconcile_artifacts(
 
     referenced: set[str] = set()
 
-    # 1. Phân tích các block ```python``` trong tài liệu
+    # 1. Phân tích các block ```python``` trong tài liệu.
+    # Scope local_defs chỉ áp dụng bên trong chính snippet đó (_collect_snippet_references),
+    # tuyệt đối không trừ toàn cục khỏi import module hay tham chiếu ở văn xuôi.
     snippets = _CODE_FENCE_RE.findall(doc_text)
-    snippet_local_defs: set[str] = set()
     for idx, snippet in enumerate(snippets, start=1):
-        try:
-            stree = ast.parse(snippet.strip())
-            for node in ast.walk(stree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    snippet_local_defs.add(node.name)
-        except SyntaxError:
-            pass
         refs, s_errs = _collect_snippet_references(
             snippet,
             module_stem=code_path.stem,
@@ -244,7 +238,7 @@ def reconcile_artifacts(
         owner, name = match.group(1), match.group(2)
         if owner in _STDLIB_OWNERS:
             continue
-        if name in _BUILTIN_NAMES or name in snippet_local_defs or name in _STDLIB_CALL_NAMES:
+        if name in _BUILTIN_NAMES or name in _STDLIB_CALL_NAMES:
             continue
         referenced.add(name)
 
@@ -254,19 +248,19 @@ def reconcile_artifacts(
         if name not in _BUILTIN_NAMES and name not in _STDLIB_OWNERS:
             referenced.add(name)
 
-    # Loại trừ symbol thực sự tồn tại trong code_path (gồm helper nội bộ như `_refill`)
-    # hoặc được định nghĩa ngay trong snippet minh họa của tài liệu.
-    missing_in_code = sorted(
-        sym
-        for sym in referenced
-        if sym not in code_all_defined and sym not in snippet_local_defs
-    )
+    # Đối chiếu với mọi symbol thực sự tồn tại trong code_path (gồm helper nội bộ như `_refill`).
+    missing_in_code = sorted(sym for sym in referenced if sym not in code_all_defined)
     if missing_in_code:
         issues.append(
             f"Tài liệu nhắc tới symbol không tồn tại trong {code_path.name}: {', '.join(missing_in_code)}"
         )
 
-    undocumented = sorted(sym for sym in code_public_symbols if sym not in doc_text)
+    # Dùng word-boundary để `try_acquire` không che lấp `acquire` bị thiếu tài liệu.
+    undocumented = sorted(
+        sym
+        for sym in code_public_symbols
+        if re.search(rf"\b{re.escape(sym)}\b", doc_text) is None
+    )
 
     runtime_ok: bool | None = None
     runtime_output = ""

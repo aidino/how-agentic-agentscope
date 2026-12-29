@@ -44,7 +44,7 @@ def resolve_within_workspace(workspace_dir: Path, rel_path: str) -> Path:
 def build_workspace_permission_context(
     allowed_write_tools: list[str] | None = None,
 ) -> PermissionContext:
-    """Tạo PermissionContext chế độ DEFAULT với allow_rules tường minh cho tool ghi bị jail."""
+    """Tạo PermissionContext chế độ DEFAULT với allow_rules tường minh cho tool ghi/thực thi mã."""
     allow_rules: dict[str, list[PermissionRule]] = {}
     for tool_name in allowed_write_tools or []:
         allow_rules[tool_name] = [
@@ -154,7 +154,9 @@ def build_workspace_tools(
                     is_last=True,
                 )
 
-        tools.append(FunctionTool(run_reconcile_check, is_read_only=True))
+        # run_reconcile_check thực thi mã Python do LLM sinh qua subprocess.run,
+        # nên bắt buộc is_read_only=False để đi qua PermissionEngine.allow_rules.
+        tools.append(FunctionTool(run_reconcile_check, is_read_only=False))
 
     return tools
 
@@ -190,7 +192,11 @@ def create_editor_in_chief(
         system_prompt=system_prompt,
         model=model or _default_model(max_tokens=3000),
         toolkit=Toolkit(tools=tools),
-        state=AgentState(permission_context=build_workspace_permission_context()),
+        state=AgentState(
+            permission_context=build_workspace_permission_context(
+                allowed_write_tools=["run_reconcile_check"]
+            )
+        ),
         react_config=ReActConfig(max_iters=max_iters),
     )
 
@@ -257,7 +263,7 @@ def create_reviewer(
     model: ChatModelBase | None = None,
     max_iters: int = 5,
 ) -> Agent:
-    """Worker phản biện chỉ đọc: kiểm chứng tệp thật trên đĩa qua `run_reconcile_check`."""
+    """Worker phản biện không có quyền ghi tệp; chạy `run_reconcile_check` qua allow_rules tường minh."""
     system_prompt = (
         "Bạn là Reviewer độc lập của Tech Editorial & Code Studio.\n"
         "Tuyệt đối KHÔNG tin lời tự báo cáo. Luôn:\n"
@@ -271,6 +277,10 @@ def create_reviewer(
         system_prompt=system_prompt,
         model=model or _default_model(max_tokens=1200),
         toolkit=Toolkit(tools=tools),
-        state=AgentState(permission_context=build_workspace_permission_context()),
+        state=AgentState(
+            permission_context=build_workspace_permission_context(
+                allowed_write_tools=["run_reconcile_check"]
+            )
+        ),
         react_config=ReActConfig(max_iters=max_iters),
     )
