@@ -225,15 +225,22 @@ Khi chuyển sang Giai đoạn 2 hoặc 3, bạn chỉ cần đóng gói robot/s
 from agentscope.mcp import MCPClient, StdioMCPConfig
 from agentscope.tool import Toolkit
 
-robot_mcp = MCPClient(
-    name="kitchen_robot_ros2",
-    mcp_config=StdioMCPConfig(
-        command="python",
-        args=["-m", "my_robot_mcp.server", "--mode", "mujoco"],
-    ),
-    trust_annotations=False,  # luôn tự kiểm chứng is_read_only & quyền ở phía Agent!
-)
-toolkit = Toolkit(mcps=[robot_mcp])
+async def run_with_robot_mcp() -> None:
+    robot_mcp = MCPClient(
+        name="kitchen_robot_ros2",
+        is_stateful=True,  # Bắt buộc: STDIO MCP luôn là kết nối stateful
+        mcp_config=StdioMCPConfig(
+            command="python",
+            args=["-m", "my_robot_mcp.server", "--mode", "mujoco"],
+        ),
+        trust_annotations=False,  # luôn tự kiểm chứng is_read_only & quyền ở phía Agent!
+    )
+    await robot_mcp.connect()  # Toolkit(...) kiểm tra is_connected và ném ValueError nếu chưa connect
+    try:
+        toolkit = Toolkit(mcps=[robot_mcp])
+        # ... khởi tạo Agent(toolkit=toolkit, ...) và chạy reply_stream ...
+    finally:
+        await robot_mcp.close()
 ```
 
 Bảng kiểm kê các hợp đồng **phải xác minh lại** khi di chuyển cùng một chính sách VLA/Planner sang robot thật hoặc simulator khác (`how-agentic` §9.2 & §9.5):

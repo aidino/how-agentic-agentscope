@@ -7,19 +7,13 @@ from typing import Any
 
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.permission import (
-    PermissionBehavior,
     PermissionContext,
     PermissionDecision,
 )
 from agentscope.tool import ParamsBase, ToolBase, ToolChunk, Toolkit
 from pydantic import Field
 
-from chapter09.kitchen_sim.safety import (
-    RULE_UNSAFE_GRASP,
-    RULE_UNSAFE_MOTION,
-    RULE_UNSAFE_RELEASE,
-    evaluate_robot_action_safety,
-)
+from chapter09.kitchen_sim.safety import evaluate_robot_action_safety
 from chapter09.kitchen_sim.world import TabletopKitchen2D
 
 
@@ -64,25 +58,11 @@ def _json_chunk(payload: dict[str, Any]) -> ToolChunk:
 
 
 class _RobotToolBase(ToolBase):
-    """Lớp cơ sở nối `match_rule` và `check_permissions` trực tiếp tới `evaluate_robot_action_safety`."""
-
-    safety_rule_tag: str | None = None
+    """Lớp cơ sở nối trực tiếp `check_permissions()` tới `evaluate_robot_action_safety()`."""
 
     def __init__(self, world: TabletopKitchen2D) -> None:
         super().__init__()
         self._world = world
-
-    async def match_rule(
-        self,
-        rule_content: str | None,
-        tool_input: dict[str, Any],
-    ) -> bool:
-        if rule_content is None:
-            return True
-        if self.safety_rule_tag and rule_content == self.safety_rule_tag:
-            decision = evaluate_robot_action_safety(self._world, self.name, tool_input)
-            return decision.behavior == PermissionBehavior.DENY
-        return False
 
     async def check_permissions(
         self,
@@ -120,7 +100,6 @@ class MoveArmTool(_RobotToolBase):
     input_schema = MoveArmParams.model_json_schema()
     is_read_only = False
     is_concurrency_safe = False
-    safety_rule_tag = RULE_UNSAFE_MOTION
 
     async def call(self, x: int, y: int, speed: float = 0.5, **_: Any) -> ToolChunk:
         return _json_chunk(self._world.move_arm(x=x, y=y, speed=speed))
@@ -138,7 +117,6 @@ class GraspTool(_RobotToolBase):
     input_schema = GraspParams.model_json_schema()
     is_read_only = False
     is_concurrency_safe = False
-    safety_rule_tag = RULE_UNSAFE_GRASP
 
     async def call(self, item_name: str, **_: Any) -> ToolChunk:
         return _json_chunk(self._world.grasp(item_name=item_name))
@@ -152,7 +130,6 @@ class ReleaseTool(_RobotToolBase):
     input_schema = EmptyParams.model_json_schema()
     is_read_only = False
     is_concurrency_safe = False
-    safety_rule_tag = RULE_UNSAFE_RELEASE
 
     async def call(self, **_: Any) -> ToolChunk:
         return _json_chunk(self._world.release())

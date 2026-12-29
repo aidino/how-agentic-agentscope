@@ -176,7 +176,7 @@ async def test_robot_permission_blocks_unsafe_action() -> None:
     ):
         assert (await engine_explore.check_permission(mut_tool, mut_input)).behavior == PermissionBehavior.DENY
 
-    # 3. Các lệnh nguy hiểm bị DENY trên DEFAULT, DONT_ASK và cả BYPASS (nhờ deny_rules tầng 1)
+    # 3. Các lệnh nguy hiểm bị DENY trên DEFAULT, DONT_ASK và cả BYPASS (bước 4 check_permissions giữ nguyên DENY)
     unsafe_cases = [
         (move_tool, {"x": 2, "y": 1, "speed": 0.5}),  # trực tiếp vào hot_stove
         (move_tool, {"x": 2, "y": 2, "speed": 0.5}),  # ô hot_stove thứ hai

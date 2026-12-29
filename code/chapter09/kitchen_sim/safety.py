@@ -1,11 +1,17 @@
 """Lớp chốt chặn an toàn vật lý gắn trực tiếp vào `PermissionEngine` của AgentScope 2.0.13.
 
-Kiến trúc phòng thủ 2 tầng:
-- Tầng 1 (`PermissionRule` với `DENY` + `ToolBase.match_rule`): chạy ở bước 1
-  trong MỌI `PermissionMode` (kể cả `BYPASS`).
-- Tầng 2 (`ToolBase.check_permissions`): chạy ở bước 4 trong `DEFAULT`,
-  `ACCEPT_EDITS`, `DONT_ASK` và `BYPASS`, trả về `DENY` cho thao tác nguy hiểm
-  hoặc `ALLOW` cho thao tác hợp lệ (để chạy headless không treo `ASK`).
+Kiến trúc thực thi một lớp tập trung tại `ToolBase.check_permissions()` (bước 4
+trong `PermissionEngine`):
+- Cố ý không đăng ký `PermissionRule(DENY)` bắt lỗi chung ở bước 1
+  (`_check_deny_rules`) vì bước 1 luôn ghi đè thông điệp bằng chuỗi chung
+  `"Permission to use <tool> has been denied"`, làm mất chi tiết chẩn đoán
+  (tọa độ `hot_stove`, giới hạn tốc độ/tải trọng, hành lang vòng an toàn).
+- Bước 4 chạy trong `DEFAULT`, `ACCEPT_EDITS`, `DONT_ASK` và cả `BYPASS`;
+  mọi quyết định `DENY` từ `check_permissions()` được trả về nguyên vẹn
+  (không bị `BYPASS` bỏ qua), còn thao tác hợp lệ trả về `ALLOW` để chạy
+  headless không treo `ASK`.
+- Trong `EXPLORE`, bước 3 (`check_read_only`) chỉ cho `observe_scene` và
+  bước 6 từ chối toàn bộ 4 tool `is_read_only=False`.
 """
 
 from __future__ import annotations
@@ -28,10 +34,6 @@ from chapter09.kitchen_sim.world import (
     TabletopKitchen2D,
     bresenham_cells,
 )
-
-RULE_UNSAFE_MOTION = "unsafe_motion"
-RULE_UNSAFE_GRASP = "unsafe_grasp"
-RULE_UNSAFE_RELEASE = "unsafe_release"
 
 
 def _deny(message: str, reason: str) -> PermissionDecision:
