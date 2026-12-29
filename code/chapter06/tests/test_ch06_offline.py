@@ -1,0 +1,397 @@
+"""Kiểm thử offline (0 LLM token) cho Chương 6 — Cộng tác Đa Agent."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, AsyncGenerator
+
+import pytest
+
+from agentscope.event import ReplyEndEvent
+from agentscope.formatter import OpenAIChatFormatter
+from agentscope.message import Msg, TextBlock, ToolCallBlock, UserMsg
+from agentscope.model import ChatModelBase, ChatResponse
+from agentscope.model._model_response import FinishedReason
+from agentscope.permission import PermissionBehavior, PermissionContext, PermissionMode
+from agentscope.sop import SOP, SOPPhase, SOPEngine
+from agentscope.types import ReplyFinishedReason
+
+CHAPTER06_DIR = Path(__file__).resolve().parents[1]
+BRIEF_PATH = CHAPTER06_DIR / "data" / "briefs" / "async_rate_limiter.md"
+
+
+class _ScriptedModel(ChatModelBase):
+    """Model giả lập tất định để kiểm thử TeamPipeline / SOPEngine không tốn token."""
+
+    def __init__(self, responses: list[ChatResponse]) -> None:
+        self._responses = list(responses)
+        self._idx = 0
+        self.model = "scripted-offline-model"
+        self.stream = False
+        self.model_config = None
+        self.parameters = None
+        self.max_continuations = 0
+        self.context_size = 64000
+        self.formatter = OpenAIChatFormatter()
+
+    async def __call__(
+        self,
+        messages: list[Msg],
+        tools: list[dict] | None = None,
+        tool_choice: Any = None,
+        structured_model: Any = None,
+        **kwargs: Any,
+    ) -> ChatResponse:
+        if self._idx >= len(self._responses):
+            return ChatResponse(content=[TextBlock(text="done")], is_last=True, usage=None)
+        resp = self._responses[self._idx]
+        self._idx += 1
+        return resp
+
+    async def _call_api(
+        self,
+        messages: list[Msg],
+        tools: list[dict] | None = None,
+        tool_choice: Any = None,
+        **kwargs: Any,
+    ) -> ChatResponse:
+        return await self(messages, tools=tools, tool_choice=tool_choice, **kwargs)
+
+    async def generate_structured_output(
+        self,
+        messages: list[Msg],
+        structured_model: Any,
+        **kwargs: Any,
+    ) -> ChatResponse:
+        resp = await self(messages, structured_model=structured_model, **kwargs)
+        return resp
+
+
+def test_team_pipeline_registers_isolated_members(tmp_path: Path) -> None:
+    """Xác nhận TeamPipeline đăng ký đủ TeamMember, reset_members=True và tool TeamAssign."""
+    from chapter06.studio.team_workflow import build_editorial_team
+
+    stub = _ScriptedModel([])
+    team = build_editorial_team(tmp_path, model=stub)
+
+    assert team.leader.name == "EditorInChief"
+    assert set(team.members.keys()) == {"Researcher", "EngineerWriter", "Reviewer"}
+    assert team.reset_members is True
+    assert team._assign_tool.name == "TeamAssign"
+    assert team._assign_tool.is_external_tool is True
+
+    member_enum = team._assign_tool.input_schema["properties"]["member"]["enum"]
+    assert set(member_enum) == {"Researcher", "EngineerWriter", "Reviewer"}
+
+    # Mọi agent có write tool đều phải có explicit allow_rules dưới PermissionMode.DEFAULT
+    writer = team.members["EngineerWriter"].agent
+    pctx = writer.state.permission_context
+    assert pctx.mode is PermissionMode.DEFAULT
+    assert "write_workspace_file" in pctx.allow_rules
+    assert any(
+        r.behavior is PermissionBehavior.ALLOW
+        for r in pctx.allow_rules["write_workspace_file"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_team_pipeline_resets_member_context_across_replies(tmp_path: Path) -> None:
+    """Chạy 1 lượt TeamPipeline qua model giả lập để kiểm chứng đăng ký TeamAssign và reset member."""
+    from chapter06.studio.team_workflow import build_editorial_team
+
+    leader_model = _ScriptedModel(
+        [
+            ChatResponse(
+                content=[
+                    ToolCallBlock(
+                        id="call_1",
+                        name="TeamAssign",
+                        input=json.dumps(
+                            {"member": "Researcher", "prompt": "Tóm tắt nguyên lý token bucket."}
+                        ),
+                    ),
+                ],
+                is_last=True,
+                finished_reason=FinishedReason.COMPLETED,
+            ),
+            ChatResponse(
+                content=[TextBlock(text="Đã hoàn thành điều phối.")],
+                is_last=True,
+                finished_reason=FinishedReason.COMPLETED,
+            ),
+        ]
+    )
+    researcher_model = _ScriptedModel(
+        [
+            ChatResponse(
+                content=[TextBlock(text="Ghi chú nghiên cứu nội bộ.")],
+                is_last=True,
+                finished_reason=FinishedReason.COMPLETED,
+            )
+        ]
+    )
+    team = build_editorial_team(
+        tmp_path,
+        model=leader_model,
+        member_models={"Researcher": researcher_model},
+    )
+
+    events = [
+        evt
+        async for evt in team.reply_stream(
+            UserMsg(name="user", content="Hãy nhờ Researcher tóm tắt token bucket.")
+        )
+    ]
+    assert any(isinstance(e, ReplyEndEvent) for e in events)
+    assert await team.leader.toolkit.get_tool("TeamAssign") is not None
+    # Sau khi leader kết thúc lượt, reset_members=True phải xóa context của member
+    assert team.members["Researcher"].agent.state.context == []
+    assert team.members["Researcher"].agent.state.summary == ""
+
+
+def test_reconciler_detects_doc_code_mismatch(tmp_path: Path) -> None:
+    """Doc ghi `limit_calls` nhưng code định nghĩa `rate_limit` -> bắt đúng sai lệch."""
+    from chapter06.studio.reconciler import reconcile_artifacts
+
+    doc_bad = tmp_path / "article_bad.md"
+    code_file = tmp_path / "rate_limiter.py"
+
+    code_file.write_text(
+        '''"""Module mẫu."""
+
+
+def _refill() -> None:
+    """Helper nội bộ."""
+
+
+def rate_limit(max_calls: int) -> bool:
+    _refill()
+    return max_calls > 0
+
+
+if __name__ == "__main__":
+    assert rate_limit(1) is True
+    print("OK")
+''',
+        encoding="utf-8",
+    )
+    doc_bad.write_text(
+        """# Hướng dẫn
+
+Để giới hạn lưu lượng, gọi hàm `limit_calls(5)` trước khi gửi request.
+
+```python
+from rate_limiter import limit_calls
+print(limit_calls(5))
+```
+""",
+        encoding="utf-8",
+    )
+
+    bad_report = reconcile_artifacts(doc_bad, code_file, run_code_check=True)
+    assert bad_report["ok"] is False
+    assert "limit_calls" in bad_report["missing_in_code"]
+    assert bad_report["runtime_ok"] is True
+    assert len(bad_report["code_sha256"]) == 64
+
+    # Phiên bản khớp (kèm tham chiếu stdlib `asyncio.Lock()`, `time.time()` và helper `_refill()` không gây false positive)
+    doc_good = tmp_path / "article_good.md"
+    doc_good.write_text(
+        """# Hướng dẫn
+
+Để giới hạn lưu lượng, gọi hàm `rate_limit(5)` trước khi gửi request.
+Bên trong hàm có gọi `_refill()`. Trong môi trường bất đồng bộ, dùng `asyncio.Lock()` và tránh `time.time()`.
+
+```python
+from rate_limiter import rate_limit
+print(rate_limit(5))
+```
+""",
+        encoding="utf-8",
+    )
+    good_report = reconcile_artifacts(doc_good, code_file, run_code_check=True)
+    assert good_report["ok"] is True
+    assert good_report["missing_in_code"] == []
+    assert good_report["code_symbols"] == ["rate_limit"]
+    assert good_report["doc_sha256"] != bad_report["doc_sha256"]
+
+
+@pytest.mark.asyncio
+async def test_sop_milestone_gate_blocks_incomplete_step(tmp_path: Path) -> None:
+    """Milestone chưa đạt điều kiện kiểm chứng không cho nhảy sang bước tiếp theo."""
+    from chapter06.studio.sop_workflow import MilestoneGateStep
+
+    executed_steps: list[str] = []
+
+    def incomplete_work(inputs: Any, state: Any) -> str:
+        executed_steps.append("draft")
+        return "Bản nháp thiếu code thực thi"
+
+    def always_fail_missing_code(submission_text: str) -> tuple[bool, str]:
+        if "```python" not in submission_text:
+            return False, "Thiếu đoạn mã Python thực thi (```python ... ```)."
+        return True, "Đạt yêu cầu."
+
+    def finalize_work(inputs: Any, state: Any) -> str:
+        executed_steps.append("finalize")
+        return "Đã xuất bản"
+
+    step1 = MilestoneGateStep(
+        subject="DraftAndCode",
+        description="Phải nộp bản nháp có đoạn mã Python.",
+        producer=incomplete_work,
+        checker=always_fail_missing_code,
+        max_attempts=2,
+    )
+    step2 = MilestoneGateStep(
+        subject="Finalize",
+        description="Xuất bản sản phẩm cuối.",
+        producer=finalize_work,
+        checker=lambda text: (True, "OK"),
+        max_attempts=1,
+    )
+    engine = SOPEngine(SOP(name="test-editorial", steps=[step1, step2]))
+    events = [
+        evt
+        async for evt in engine.reply_stream(UserMsg(name="user", content="Bắt đầu"))
+    ]
+
+    assert engine.phase is SOPPhase.FAILED
+    assert engine.state.steps[0].phase is SOPPhase.FAILED
+    assert len(engine.state.steps[0].verifications) == 2
+    assert engine.state.steps[0].submission is None
+    # Bước 2 tuyệt đối KHÔNG được phép chạy khi bước 1 fail
+    assert engine.state.steps[1].phase is SOPPhase.PENDING
+    assert "finalize" not in executed_steps
+    assert executed_steps == ["draft", "draft"]
+    assert any(getattr(e, "name", None) == "SOP_STEP_ENDED" for e in events)
+
+
+def test_critic_surfaces_grader_errors_instead_of_zero() -> None:
+    """Không âm thầm biến GraderError hoặc 'Evaluation error:' thành điểm 0.0."""
+    from openjudge.graders.base_grader import GraderError, GraderScore
+
+    from chapter06.studio.critic import parse_openjudge_score
+
+    err_obj = GraderError(name="completeness", error="HTTP 429 rate limit", reason="Evaluation error: HTTP 429")
+    score, reason, err = parse_openjudge_score(err_obj)
+    assert score is None
+    assert err is not None
+    assert "429" in err
+
+    swallowed_obj = GraderScore(
+        name="instruction_following",
+        score=0.0,
+        reason="Evaluation error: invalid JSON payload",
+    )
+    score2, reason2, err2 = parse_openjudge_score(swallowed_obj)
+    assert score2 is None
+    assert err2 is not None
+    assert "invalid JSON" in err2
+
+    ok_obj = GraderScore(name="completeness", score=4.0, reason="Đầy đủ ý chính.")
+    score3, reason3, err3 = parse_openjudge_score(ok_obj)
+    assert score3 == 4.0
+    assert err3 is None
+    assert "Đầy đủ" in reason3
+
+
+@pytest.mark.asyncio
+async def test_critic_offline_penalizes_missing_code_example() -> None:
+    """Chấm offline bằng OpenJudge SyntaxCheckGrader/CodeStyleGrader phạt bản nháp thiếu ví dụ."""
+    from chapter06.studio.critic import evaluate_editorial_draft
+
+    brief = BRIEF_PATH.read_text(encoding="utf-8")
+    weak_draft = "# Token Bucket\n\nToken bucket là thuật toán giới hạn tốc độ đơn giản.\n"
+    strong_draft = """# Token Bucket Async Rate Limiter
+
+## Bài toán thực tế
+Khi gọi API bất đồng bộ, dùng `time.sleep` sẽ chặn event loop.
+
+## Nguyên lý Token Bucket
+Bucket có dung lượng `capacity` và tốc độ nạp `rate` token/giây dựa trên `time.monotonic()`.
+
+## Ví dụ sử dụng
+```python
+import asyncio
+import time
+
+
+class AsyncTokenBucketRateLimiter:
+    def __init__(self, rate: float, capacity: float) -> None:
+        self.rate = rate
+        self.capacity = capacity
+        self.tokens = capacity
+        self.updated_at = time.monotonic()
+
+    def try_acquire(self, tokens: float = 1.0) -> bool:
+        now = time.monotonic()
+        self.tokens = min(self.capacity, self.tokens + (now - self.updated_at) * self.rate)
+        self.updated_at = now
+        if self.tokens >= tokens:
+            self.tokens -= tokens
+            return True
+        return False
+
+
+async def main() -> None:
+    limiter = AsyncTokenBucketRateLimiter(rate=2.0, capacity=2.0)
+    print(limiter.try_acquire())
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+## Edge cases
+Tránh `tokens > capacity` gây deadlock, luôn dùng `time.monotonic()` và `asyncio.Lock()`.
+"""
+    weak_eval = await evaluate_editorial_draft(brief, weak_draft, use_llm_judge=False)
+    strong_eval = await evaluate_editorial_draft(brief, strong_draft, use_llm_judge=False)
+
+    assert weak_eval["ok"] is True
+    assert strong_eval["ok"] is True
+    assert strong_eval["overall_score"] > weak_eval["overall_score"]
+    assert weak_eval["checks"]["has_code_example"] is False
+    assert strong_eval["checks"]["has_code_example"] is True
+
+
+def test_default_workspace_uses_gitignored_outputs_dir() -> None:
+    """Mọi workspace mặc định phải nằm dưới code/chapter06/outputs/ (không ghi vào data/)."""
+    from chapter06.studio.agents import DEFAULT_STUDIO_OUTPUT_DIR, resolve_within_workspace
+
+    assert "outputs" in DEFAULT_STUDIO_OUTPUT_DIR.parts
+    assert "data" not in DEFAULT_STUDIO_OUTPUT_DIR.parts
+
+    # Chặn path traversal thoát khỏi workspace
+    ws = DEFAULT_STUDIO_OUTPUT_DIR / "test_jail"
+    with pytest.raises(ValueError):
+        resolve_within_workspace(ws, "../outside.txt")
+    with pytest.raises(ValueError):
+        resolve_within_workspace(ws, "/etc/passwd")
+    assert resolve_within_workspace(ws, "article.md") == (ws / "article.md").resolve()
+
+
+def test_collaboration_tax_and_handoff_session_offline() -> None:
+    """Kiểm chứng offline cho công thức Collaboration Tax (lab 6-2) và HandoffSession (lab 6-1)."""
+    from chapter06.labs.lab6_1_team_delegation import HandoffPackage, HandoffSession
+    from chapter06.labs.lab6_2_subagent_isolation import compute_collaboration_tax
+
+    tax = compute_collaboration_tax(s_full=1.0, s_split=0.8, s_team=0.5)
+    assert tax["total_gap"] == pytest.approx(0.5)
+    assert tax["split_cost"] == pytest.approx(0.2)
+    assert tax["coordination_cost"] == pytest.approx(0.3)
+
+    session = HandoffSession(active_member="EngineerWriter")
+    pkg = HandoffPackage(
+        from_member="EngineerWriter",
+        to_member="Reviewer",
+        artifact_paths=["article.md", "rate_limiter.py"],
+        summary="Hoàn tất bản v1, nhờ kiểm tra đồng bộ API.",
+        unresolved_items=["Kiểm tra edge-case tokens > capacity"],
+    )
+    session.transfer(pkg)
+    assert session.active_member == "Reviewer"
+    assert session.last_package == pkg
+    assert len(session.history) == 1
