@@ -25,6 +25,7 @@ from chapter10.workbench.budget import (
     DurableBudget,
     build_handoff_note,
     build_reply_budget_middleware,
+    compute_file_digest,
 )
 from chapter10.workbench.checkpoint import SQLiteStateStore
 from chapter10.workbench.sandbox import (
@@ -120,23 +121,7 @@ async def test_bubblewrap_and_local_fallback(
     (work_dir / "orders.csv").write_text("id,amount\n1,120000\n", encoding="utf-8")
     escape_target = outside_dir / "escape.txt"
 
-    if shutil.which("bwrap") is not None:
-        ws = create_safe_workspace(work_dir, prefer_bubblewrap=True)
-        assert isinstance(ws, BubblewrapWorkspace)
-        async with sandbox_backend_context(ws) as backend:
-            read_res = await backend.exec_shell(["cat", "/workspace/orders.csv"])
-            assert read_res.ok()
-            assert b"120000" in read_res.stdout
-
-            write_res = await backend.exec_shell(
-                ["sh", "-c", f"echo pwned > '{escape_target}'"],
-            )
-            assert not write_res.ok()
-            assert not escape_target.exists()
-    else:
-        pytest.skip("Host không có /usr/bin/bwrap để kiểm chứng BubblewrapWorkspace.")
-
-    # Fallback khi prefer_bubblewrap=False
+    # Luôn kiểm chứng fallback sang LocalWorkspace trước khi xét khả năng bwrap của host
     local_ws = create_safe_workspace(work_dir, prefer_bubblewrap=False)
     assert isinstance(local_ws, LocalWorkspace)
     try:
@@ -145,15 +130,69 @@ async def test_bubblewrap_and_local_fallback(
     finally:
         await local_ws.close()
 
-    # Fallback khi mô phỏng thiếu bwrap trong PATH
-    monkeypatch.setattr("chapter10.workbench.sandbox.shutil.which", lambda _: None)
-    fallback_ws = create_safe_workspace(work_dir, prefer_bubblewrap=True)
+    with monkeypatch.context() as mp:
+        mp.setattr("chapter10.workbench.sandbox.shutil.which", lambda _: None)
+        fallback_ws = create_safe_workspace(work_dir, prefer_bubblewrap=True)
     assert isinstance(fallback_ws, LocalWorkspace)
     try:
         await fallback_ws.initialize()
         assert fallback_ws.is_alive
     finally:
         await fallback_ws.close()
+
+    if shutil.which("bwrap") is None:
+        pytest.skip("Host không có /usr/bin/bwrap để kiểm chứng BubblewrapWorkspace.")
+
+    ws = create_safe_workspace(work_dir, prefer_bubblewrap=True)
+    assert isinstance(ws, BubblewrapWorkspace)
+    async with sandbox_backend_context(ws) as backend:
+        read_res = await backend.exec_shell(["cat", "/workspace/orders.csv"])
+        assert read_res.ok()
+        assert b"120000" in read_res.stdout
+
+        write_res = await backend.exec_shell(
+            ["sh", "-c", f"echo pwned > '{escape_target}'"],
+        )
+        assert not write_res.ok()
+        assert not escape_target.exists()
+
+
+@pytest.mark.asyncio
+async def test_sandbox_cache_dir_propagation_and_no_stray_cache(tmp_path: Path) -> None:
+    """Không tạo `.bwrap-cache` rác; truyền tường minh `host_cache_dir` được kế thừa vào backend."""
+    if shutil.which("bwrap") is None:
+        pytest.skip("Host không có /usr/bin/bwrap.")
+
+    work_dir = tmp_path / "work"
+    explicit_cache = tmp_path / "custom_cache"
+
+    # Không truyền host_cache_dir -> không được sinh thư mục .bwrap-cache rỗng bên cạnh work_dir
+    ws_no_cache = create_safe_workspace(work_dir, prefer_bubblewrap=True)
+    assert isinstance(ws_no_cache, BubblewrapWorkspace)
+    assert not (work_dir.parent / ".bwrap-cache").exists()
+    async with sandbox_backend_context(ws_no_cache) as backend:
+        res = await backend.exec_shell(["true"])
+        assert res.ok()
+        assert getattr(backend, "_host_cache_dir", None) is None
+    assert not (work_dir.parent / ".bwrap-cache").exists()
+
+    # Truyền tường minh host_cache_dir -> chưa tạo sớm, nhưng được kế thừa khi mở backend
+    ws_with_cache = create_safe_workspace(
+        work_dir,
+        prefer_bubblewrap=True,
+        host_cache_dir=explicit_cache,
+    )
+    assert isinstance(ws_with_cache, BubblewrapWorkspace)
+    assert not explicit_cache.exists()
+    async with sandbox_backend_context(ws_with_cache) as backend:
+        assert explicit_cache.exists()
+        assert getattr(backend, "_host_cache_dir", None) == str(explicit_cache.resolve())
+        marker_res = await backend.exec_shell(
+            ["sh", "-c", "printf 'cached-ok' > /tmp/.agentscope-cache/probe.txt"],
+        )
+        assert marker_res.ok()
+    assert (explicit_cache / "probe.txt").read_text(encoding="utf-8") == "cached-ok"
+    assert not (work_dir.parent / ".bwrap-cache").exists()
 
 
 @pytest.mark.asyncio
@@ -324,6 +363,82 @@ async def test_budget_middleware_stops_runaway_reply(tmp_path: Path) -> None:
     assert note["stop_reason"] == "budget_exhausted"
     assert note["check_status"] == "chưa kiểm tra"
     assert note["remaining_attempts"] == 0
+
+
+def test_handoff_note_disambiguates_colliding_basenames(tmp_path: Path) -> None:
+    """Hai tệp trùng basename ở thư mục con khác nhau không được ghi đè SHA-256 của nhau."""
+    weekday_csv = tmp_path / "weekday" / "orders.csv"
+    weekend_csv = tmp_path / "weekend" / "orders.csv"
+    weekday_csv.parent.mkdir(parents=True)
+    weekend_csv.parent.mkdir(parents=True)
+    weekday_csv.write_text("id,amount\n1,100\n", encoding="utf-8")
+    weekend_csv.write_text("id,amount\n1,500\n", encoding="utf-8")
+
+    digest_weekday = compute_file_digest(weekday_csv)
+    digest_weekend = compute_file_digest(weekend_csv)
+    assert digest_weekday != digest_weekend
+
+    budget = DurableBudget(task_id="collision-check", max_attempts=2, attempts_used=2)
+
+    # Cả khi truyền base_dir và khi bỏ trống base_dir đều giữ đủ 2 khóa riêng biệt
+    note_rel = build_handoff_note(
+        stop_reason="budget_exhausted",
+        files=[weekday_csv, weekend_csv],
+        last_check=None,
+        budget=budget,
+        base_dir=tmp_path,
+    )
+    assert set(note_rel["file_digests"].keys()) == {"weekday/orders.csv", "weekend/orders.csv"}
+    assert note_rel["file_digests"]["weekday/orders.csv"] == digest_weekday
+    assert note_rel["file_digests"]["weekend/orders.csv"] == digest_weekend
+
+    note_auto = build_handoff_note(
+        stop_reason="budget_exhausted",
+        files=[weekday_csv, weekend_csv],
+        last_check={
+            "passed": True,
+            "file_digests": {
+                "weekday/orders.csv": digest_weekday,
+                "weekend/orders.csv": digest_weekend,
+            },
+        },
+        budget=budget,
+    )
+    assert note_auto["check_status"] == "đã đạt kiểm tra (khớp SHA-256)"
+
+    # Sửa riêng tệp thứ nhất -> phát hiện mất khớp SHA-256 ngay
+    weekday_csv.write_text("id,amount\n1,999\n", encoding="utf-8")
+    note_after_edit_first = build_handoff_note(
+        stop_reason="budget_exhausted",
+        files=[weekday_csv, weekend_csv],
+        last_check={
+            "passed": True,
+            "file_digests": {
+                "weekday/orders.csv": digest_weekday,
+                "weekend/orders.csv": digest_weekend,
+            },
+        },
+        budget=budget,
+    )
+    assert "tệp đã thay đổi" in note_after_edit_first["check_status"]
+
+    # Khôi phục tệp thứ nhất, sửa riêng tệp thứ hai -> vẫn phát hiện mất khớp SHA-256
+    weekday_csv.write_text("id,amount\n1,100\n", encoding="utf-8")
+    weekend_csv.write_text("id,amount\n1,777\n", encoding="utf-8")
+    note_after_edit_second = build_handoff_note(
+        stop_reason="budget_exhausted",
+        files=[weekday_csv, weekend_csv],
+        last_check={
+            "passed": True,
+            "file_digests": {
+                "weekday/orders.csv": digest_weekday,
+                "weekend/orders.csv": digest_weekend,
+            },
+        },
+        budget=budget,
+        base_dir=tmp_path,
+    )
+    assert "tệp đã thay đổi" in note_after_edit_second["check_status"]
 
 
 @pytest.mark.asyncio

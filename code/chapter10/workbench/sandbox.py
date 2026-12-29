@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import shutil
 import sys
 import tempfile
@@ -36,17 +35,6 @@ def _ensure_non_overlapping(work_dir: Path, cache_dir: Path) -> None:
         )
 
 
-def _default_cache_dir_for(work_dir: Path) -> Path:
-    """Tạo thư mục cache tách biệt bên cạnh `work_dir` (không nằm bên trong `work_dir`)."""
-    digest = hashlib.blake2b(
-        str(work_dir.resolve()).encode("utf-8"),
-        digest_size=16,
-    ).hexdigest()
-    cache_dir = work_dir.resolve().parent / ".bwrap-cache" / digest
-    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return cache_dir
-
-
 def create_safe_workspace(
     work_dir: Path,
     *,
@@ -60,21 +48,22 @@ def create_safe_workspace(
       (tải `uv`, `ripgrep`, `agentscope` qua mạng) và bắt buộc `share_net=True`.
     - Khi chỉ cần thực thi lệnh/tệp cô lập cục bộ không phụ thuộc mạng, dùng
       `sandbox_backend_context(workspace, share_net=False)` để lấy `BubblewrapBackend` trực tiếp.
+    - Không tự ý tạo sẵn thư mục `.bwrap-cache` khi chưa cần; chỉ khi truyền tường minh
+      `host_cache_dir` thì đường dẫn đó mới được chuyển tiếp cho `BubblewrapWorkspace` và
+      `sandbox_backend_context()` (tạo thư mục tại thời điểm thực sự khởi chạy sandbox).
     """
     resolved_work_dir = Path(work_dir).resolve()
     resolved_work_dir.mkdir(parents=True, exist_ok=True)
 
     if prefer_bubblewrap and is_bubblewrap_available():
-        cache_dir = (
-            Path(host_cache_dir).resolve()
-            if host_cache_dir is not None
-            else _default_cache_dir_for(resolved_work_dir)
-        )
-        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        _ensure_non_overlapping(resolved_work_dir, cache_dir)
+        cache_dir_arg: str | None = None
+        if host_cache_dir is not None:
+            cache_dir = Path(host_cache_dir).resolve()
+            _ensure_non_overlapping(resolved_work_dir, cache_dir)
+            cache_dir_arg = str(cache_dir)
         return BubblewrapWorkspace(
             host_workdir=str(resolved_work_dir),
-            host_cache_dir=str(cache_dir),
+            host_cache_dir=cache_dir_arg,
             gateway_port=None,
             share_net=True,
         )
@@ -93,19 +82,21 @@ async def sandbox_backend_context(
 
     Với `BubblewrapWorkspace`, tạo `BubblewrapBackend` gắn trực tiếp vào `host_workdir` tại
     `/workspace` mà không cần tải `uv`/`ripgrep` qua mạng. Mặc định `share_net=False` để cô lập
-    cả network namespace (`--unshare-all`).
+    cả network namespace (`--unshare-all`). Khi bỏ trống `host_cache_dir`, kế thừa đúng
+    `host_cache_dir` đã cấu hình trên `BubblewrapWorkspace` (nếu có).
     """
     if isinstance(workspace, BubblewrapWorkspace):
         host_workdir = Path(workspace.host_workdir).resolve()
         host_workdir.mkdir(parents=True, exist_ok=True)
-        cache_dir = (
-            Path(host_cache_dir).resolve()
+        configured_cache = (
+            host_cache_dir
             if host_cache_dir is not None
-            else None
+            else getattr(workspace, "_host_cache_dir_input", None)
         )
+        cache_dir = Path(configured_cache).resolve() if configured_cache else None
         if cache_dir is not None:
-            cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             _ensure_non_overlapping(host_workdir, cache_dir)
+            cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmpdir = tempfile.TemporaryDirectory(prefix="ch10-bwrap-tmp-")
         try:
             backend = BubblewrapBackend(

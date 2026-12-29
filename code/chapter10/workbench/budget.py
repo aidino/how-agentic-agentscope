@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -152,6 +154,55 @@ def compute_file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _build_digest_keys(
+    existing_files: list[Path],
+    base_dir: Path | None,
+) -> list[tuple[Path, str]]:
+    """Sinh khóa định danh duy nhất cho từng tệp, tránh ghi đè khi trùng basename."""
+    deduped: list[Path] = []
+    seen_resolved: set[Path] = set()
+    for path in existing_files:
+        resolved = path.resolve()
+        if resolved not in seen_resolved:
+            seen_resolved.add(resolved)
+            deduped.append(resolved)
+
+    if base_dir is not None:
+        base_root = Path(base_dir).resolve()
+        pairs: list[tuple[Path, str]] = []
+        for resolved in deduped:
+            try:
+                key = resolved.relative_to(base_root).as_posix()
+            except ValueError:
+                key = resolved.as_posix()
+            pairs.append((resolved, key))
+        return pairs
+
+    counts = Counter(p.name for p in deduped)
+    colliding = [p for p in deduped if counts[p.name] > 1]
+    common_parent: Path | None = None
+    if len(colliding) > 1:
+        try:
+            common_parent = Path(os.path.commonpath([str(p.parent) for p in colliding]))
+        except ValueError:
+            common_parent = None
+
+    pairs = []
+    used_keys: set[str] = set()
+    for resolved in deduped:
+        if counts[resolved.name] == 1:
+            key = resolved.name
+        elif common_parent is not None:
+            key = resolved.relative_to(common_parent).as_posix()
+        else:
+            key = resolved.as_posix()
+        if key in used_keys:
+            key = resolved.as_posix()
+        used_keys.add(key)
+        pairs.append((resolved, key))
+    return pairs
+
+
 def build_handoff_note(
     *,
     stop_reason: str,
@@ -159,14 +210,19 @@ def build_handoff_note(
     last_check: dict[str, Any] | None,
     budget: DurableBudget,
     unconfirmed_ops: list[str] | None = None,
+    base_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Tạo ghi chú bàn giao xác định (0 lệnh gọi LLM, không thay đổi `budget`).
 
     Cấu trúc bám theo bài thiết kế dừng–bàn giao của Chương 10.6: nêu rõ lý do dừng,
     danh sách tệp giữ lại, trạng thái kiểm tra ràng buộc bằng SHA-256 và việc cần làm tiếp.
+    Khi truyền `base_dir`, khóa trong `file_digests`/`saved_files` là đường dẫn tương đối POSIX
+    so với `base_dir`. Nếu bỏ trống `base_dir` nhưng có các tệp trùng tên ở thư mục con khác
+    nhau, hàm tự mở rộng khóa để không bao giờ ghi đè âm thầm mã băm SHA-256.
     """
     existing_files = [p for p in files if p.exists() and p.is_file()]
-    current_digests = {str(p.name): compute_file_digest(p) for p in existing_files}
+    keyed_files = _build_digest_keys(existing_files, base_dir=base_dir)
+    current_digests = {key: compute_file_digest(path) for path, key in keyed_files}
     pending_ops = list(unconfirmed_ops or [])
 
     if not existing_files:

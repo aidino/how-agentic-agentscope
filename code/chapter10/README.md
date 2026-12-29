@@ -21,7 +21,7 @@ code/chapter10/
 │   ├── lab10_3_concurrent_scheduler.py # Lab 10-3: max_concurrency=1 vs 2 + cô lập lỗi + TaskCreate/TaskUpdate
 │   └── lab10_4_budget_and_service.py   # Lab 10-4: 4 biên handoff note (SHA-256) + FastAPI create_app routes
 └── tests/
-    ├── test_ch10_offline.py            # 5 test tất định offline (0 LLM token)
+    ├── test_ch10_offline.py            # 7 test tất định offline (0 LLM token)
     └── test_ch10_live.py               # 3 kịch bản live DeepSeek (sandbox, resume, budget + service smoke)
 ```
 

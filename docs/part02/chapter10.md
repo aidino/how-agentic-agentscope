@@ -119,7 +119,7 @@ Kiểm tra trực tiếp gói cài trong `.venv` cho thấy `agentscope.workspac
 > **Phát hiện quan trọng từ mã nguồn `.venv` (`_bubblewrap_workspace.py`):**
 > 1. `BubblewrapWorkspace.initialize()` tải `uv`, `ripgrep` và `agentscope` vào venv MCP gateway trong sandbox qua mạng, nên **yêu cầu `share_net=True`** và cần ghi rõ cảnh báo rằng bản thân MCP gateway mode *không phải network sandbox*.
 > 2. Ngược lại, lớp bên dưới `BubblewrapBackend` cho phép đặt **`share_net=False`** (giữ nguyên `--unshare-all` không thêm `--share-net`), chạy lệnh cô lập tức thì trong vài mili-giây mà **không cần tải gì từ Internet**. Đây là cách `workbench/sandbox.py` cung cấp hàm `sandbox_backend_context(workspace, share_net=False)` cho các bài thực hành an toàn.
-> 3. Nếu bỏ trống `host_cache_dir`, `BubblewrapWorkspace` tự tạo `.agentscope-bwrap-cache/<blake2b>` ở thư mục cha của `host_workdir`; `create_safe_workspace` luôn truyền `host_cache_dir` tường minh tách biệt không chồng lấn để tránh ô nhiễm thư mục gốc.
+> 3. Nếu bỏ trống `host_cache_dir` khi gọi đầy đủ `BubblewrapWorkspace.initialize()`, AgentScope tự tạo `.agentscope-bwrap-cache/<blake2b>` ở thư mục cha của `host_workdir`. Vì vậy, `create_safe_workspace()` không tạo sẵn thư mục cache rỗng; khi bạn truyền tường minh `host_cache_dir`, `sandbox_backend_context()` sẽ kế thừa đúng đường dẫn đó và chỉ khởi tạo thư mục khi thực sự mở sandbox.
 
 ### 3.3. Kiến trúc `agentscope.app.create_app` (Agent Service)
 
@@ -266,7 +266,7 @@ uv run python -m chapter10.labs.lab10_2_durable_checkpoint
 uv run python -m chapter10.labs.lab10_3_concurrent_scheduler
 uv run python -m chapter10.labs.lab10_4_budget_and_service
 
-# Kiểm thử offline (5 test, 0 token) & live DeepSeek (3 kịch bản)
+# Kiểm thử offline (7 test, 0 token) & live DeepSeek (3 kịch bản)
 uv run pytest code/chapter10/tests/test_ch10_offline.py -v
 uv run pytest code/chapter10/tests/ -v -s
 ```
@@ -329,10 +329,10 @@ Mọi tệp đầu ra tạm (`*.db`, sandbox, JSON trace) đều ghi dưới `co
 
 ### 5.1b. Kiểm chứng hồi quy & tích hợp cuối cùng
 
-Toàn bộ bộ kiểm thử của Chương 10 (`5` test offline + `3` kịch bản live DeepSeek) đạt **`8 passed`**. Bộ hồi quy offline trên toàn bộ 10 chương cộng gói `shared` đạt **`93 passed` (0 warning)** chỉ với một lệnh:
+Toàn bộ bộ kiểm thử offline của Chương 10 (`7` test) đạt **`7 passed`** (cộng `3` kịch bản live DeepSeek trong `test_ch10_live.py`). Bộ hồi quy offline trên toàn bộ 10 chương cộng gói `shared` đạt **`93 passed, 2 deselected` (0 warning)** với lệnh:
 
 ```bash
-uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -v
+uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -k "not live" -v
 ```
 
 ### 5.2. Trace thực tế với DeepSeek API (`code/chapter10/tests/test_ch10_live.py`)
