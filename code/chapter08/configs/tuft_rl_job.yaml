@@ -1,0 +1,52 @@
+# Cấu hình tham chiếu máy chủ TuFT v0.2.2 (Tenant-unified Fine-Tuning) cho on-policy RL.
+# Schema đối chiếu trực tiếp từ:
+#   - https://github.com/agentscope-ai/TuFT/blob/v0.2.2/config/tuft_config.example.yaml
+#   - https://github.com/agentscope-ai/TuFT/blob/v0.2.2/src/tuft/config.py
+#
+# Khác biệt mấu chốt so với Chương 5 (`code/chapter05/configs/tuft_memory_writer.yaml`):
+# - SFT Memory Writer chỉ cần `capabilities: [training]` (không khởi tạo vLLM sampling).
+# - On-policy RL (GRPO / GiGPO) BẮT BUỘC bật cả `[training, sampling]` để cùng 1 dịch vụ
+#   multi-tenant vừa rollout sinh nhóm quỹ đạo kèm logprobs, vừa nhận forward-backward update.
+#
+# Khởi chạy trên GPU cluster (>= 24 GB VRAM) có cài `tuft==0.2.2`:
+#   tuft launch --port 10610 --config code/chapter08/configs/tuft_rl_job.yaml
+
+checkpoint_dir: ~/.cache/tuft/checkpoints/returns-rl
+model_owner: how-agentic-agentscope
+
+supported_models:
+  - model_name: Qwen/Qwen3-4B
+    model_path: Qwen/Qwen3-4B
+    max_model_len: 16384
+    capabilities:
+      - training
+      - sampling
+    tensor_parallel_size: 1
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    logprobs: 0
+    max_lora_rank: 16
+    max_loras: 2
+    lora_alpha_ratio: 2
+    training_backend: hf
+    colocate: false
+    sampling_memory_fraction: 0.4
+    enable_auto_tool_choice: true
+    tool_call_parser: hermes
+    reasoning_parser: qwen3
+
+authorized_users:
+  # Chỉ dùng khóa mẫu cho dev; production phải thay bằng cơ chế xác thực thật.
+  tuft-dev-placeholder: returns-rl-tenant
+
+persistence:
+  mode: FILE
+  file_path: ~/.cache/tuft/returns_rl_state.json
+
+telemetry:
+  enabled: false
+  service_name: tuft-returns-rl
+  resource_attributes:
+    chapter: chapter08
+    role: agentic-rl-grpo-gigpo
