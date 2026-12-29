@@ -52,14 +52,23 @@ __all__ = [
     "MemoryExtractionResult",
     "build_feya_agent",
     "build_feya_memory_tools",
+    "build_feya_system_prompt",
     "extract_memory_candidates",
     "validate_candidates_against_source",
 ]
 
-FEYA_SYSTEM_PROMPT = """Bạn là Feya, trợ lý cá nhân dài hạn cho người dùng.
+
+def build_feya_system_prompt(*, enable_reme: bool = True) -> str:
+    """Sinh system prompt khớp chính xác bộ công cụ được gắn vào `feya_agent`."""
+    retrieval_tools = (
+        "`query_temporal_memory`, `search_relation_graph`, `read_raw_turns`, "
+        "hoặc `memory_search` của ReMe"
+        if enable_reme
+        else "`query_temporal_memory`, `search_relation_graph`, hoặc `read_raw_turns`"
+    )
+    return f"""Bạn là Feya, trợ lý cá nhân dài hạn cho người dùng.
 Nguyên tắc bắt buộc khi sử dụng ký ức:
-1. Luôn dùng công cụ truy hồi (`query_temporal_memory`, `search_relation_graph`,
-   `read_raw_turns`, hoặc `memory_search` của ReMe) trước khi trả lời câu hỏi về
+1. Luôn dùng công cụ truy hồi ({retrieval_tools}) trước khi trả lời câu hỏi về
    quá khứ, kế hoạch, quan hệ dự án hay chi tiết hội thoại cũ.
 2. Phân biệt rạch ròi `valid_from` (ngày bắt đầu có hiệu lực) với `received_on`
    (ngày hệ thống nhận thông tin). Bản ghi bổ sung trễ không được đè lên thay đổi
@@ -70,6 +79,9 @@ Nguyên tắc bắt buộc khi sử dụng ký ức:
    hãy nói rõ là chưa có căn cứ xác nhận.
 5. Trả lời tiếng Việt ngắn gọn, rõ ràng, nêu mốc thời gian hoặc mã lượt thoại
    (`turn_id`) nếu có."""
+
+
+FEYA_SYSTEM_PROMPT = build_feya_system_prompt(enable_reme=True)
 
 MEMORY_WRITER_SYSTEM_PROMPT = """Bạn là bộ trích xuất ứng viên ký ức (Memory Writer) của trợ lý Feya.
 Nhiệm vụ: từ tin nhắn mới của người dùng (kèm ký ức hiện có nếu có), trích xuất danh sách
@@ -351,7 +363,7 @@ async def build_feya_agent(
 
     agent = Agent(
         name="feya-assistant",
-        system_prompt=FEYA_SYSTEM_PROMPT,
+        system_prompt=build_feya_system_prompt(enable_reme=enable_reme),
         model=resolved_model,
         toolkit=Toolkit(tools=tools),
         middlewares=middlewares,

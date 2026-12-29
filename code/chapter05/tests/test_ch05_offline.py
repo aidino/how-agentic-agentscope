@@ -40,7 +40,7 @@ def test_temporal_memory_resolves_latest_version(tmp_path: Path) -> None:
             valid_from="2026-06-18",
             received_on="2026-06-16",
             status="fact",
-            source_turn_id="T-04-01",
+            source_turn_id="T-05-01",
             quote="Từ 18/06 văn phòng chuyển về Khu Công Nghệ Cao, Lô E2, Thủ Đức.",
         )
         # Bản ghi bổ sung trễ: nhận ngày 19/06 nhưng mô tả giai đoạn 10/06 -> 17/06
@@ -52,7 +52,7 @@ def test_temporal_memory_resolves_latest_version(tmp_path: Path) -> None:
             valid_from="2026-06-10",
             received_on="2026-06-19",
             status="fact",
-            source_turn_id="T-05-01",
+            source_turn_id="T-06-01",
             quote="Bổ sung nhé, từ 10/06 mình từng tạm làm ở Co-working Bình Thạnh, 45 Điện Biên Phủ.",
         )
 
@@ -515,3 +515,269 @@ async def test_evaluate_memory_write_surfaces_grader_error(monkeypatch: pytest.M
     assert "simulated API timeout" in result["error"]
     assert result["accuracy_score"] is None
     assert result["detail_score"] == 1.0
+
+
+def test_temporal_valid_to_iso_validation_and_commit_received_on(tmp_path: Path) -> None:
+    """Xác thực ngày ISO YYYY-MM-DD, hết hạn khoảng tạm thời `valid_to`, và cập nhật `received_on`."""
+    import datetime
+
+    from chapter05.feya_assistant.memory_strategies import TemporalMemoryStore
+
+    with TemporalMemoryStore(db_path=tmp_path / "bitemporal_ext.db") as store:
+        for bad_date in ("2026-6-2", "20260602", "2026-02-30"):
+            with pytest.raises(ValueError, match="YYYY-MM-DD"):
+                store.record_event(
+                    entity="Minh",
+                    attribute="dia_chi_lam_viec",
+                    value="Địa chỉ lỗi ngày",
+                    scope="lich_lam_viec",
+                    valid_from=bad_date,
+                    received_on="2026-06-02",
+                )
+            with pytest.raises(ValueError, match="YYYY-MM-DD"):
+                store.query_applicable(
+                    "Minh",
+                    "dia_chi_lam_viec",
+                    effective_at=bad_date,
+                    known_at="2026-06-20",
+                )
+
+        with pytest.raises(ValueError, match="valid_to"):
+            store.record_event(
+                entity="Minh",
+                attribute="dia_chi_lam_viec",
+                value="Khoảng ngược ngày",
+                scope="lich_lam_viec",
+                valid_from="2026-06-15",
+                valid_to="2026-06-10",
+                received_on="2026-06-15",
+            )
+
+        base_ev = store.record_event(
+            entity="Minh",
+            attribute="dia_chi_lam_viec",
+            value="Tòa nhà Marina, Q.1",
+            scope="lich_lam_viec",
+            valid_from="2026-06-02",
+            received_on="2026-06-02",
+            source_turn_id="T-01-01",
+        )
+        temp_ev = store.record_event(
+            entity="Minh",
+            attribute="dia_chi_lam_viec",
+            value="Co-working Bình Thạnh (tạm)",
+            scope="lich_lam_viec",
+            valid_from="2026-06-10",
+            valid_to="2026-06-15",
+            received_on="2026-06-10",
+            source_turn_id="T-06-01",
+        )
+
+        # Đúng trong khoảng tạm thời (gồm cả ngày kết thúc valid_to)
+        assert store.query_applicable(
+            "Minh", "dia_chi_lam_viec", effective_at="2026-06-12", known_at="2026-06-20"
+        ).value == temp_ev.value
+        assert store.query_applicable(
+            "Minh", "dia_chi_lam_viec", effective_at="2026-06-15", known_at="2026-06-20"
+        ).value == temp_ev.value
+
+        # Sau valid_to -> bản tạm hết hiệu lực, quay về bản gốc không giới hạn
+        after = store.query_applicable(
+            "Minh", "dia_chi_lam_viec", effective_at="2026-06-16", known_at="2026-06-20"
+        )
+        assert after is not None and after.value == base_ev.value
+
+        # list_events_for_scope cũng lọc valid_to và kiểm tra ISO date
+        scoped = store.list_events_for_scope(
+            "Minh", scopes={"lich_lam_viec"}, effective_at="2026-06-16", known_at="2026-06-20"
+        )
+        assert len(scoped) == 1 and scoped[0].value == base_ev.value
+        with pytest.raises(ValueError, match="YYYY-MM-DD"):
+            store.list_events_for_scope(
+                "Minh", scopes={"lich_lam_viec"}, effective_at="2026-6-16", known_at="2026-06-20"
+            )
+
+        # commit_if_unchanged kiểm tra received_on ISO và cập nhật transaction time mới
+        with pytest.raises(ValueError, match="YYYY-MM-DD"):
+            store.commit_if_unchanged(
+                temp_ev.event_id,
+                expected_version=temp_ev.version,
+                new_value="Sai ngày",
+                received_on="2026-6-21",
+            )
+        ok_default, _ = store.commit_if_unchanged(
+            temp_ev.event_id,
+            expected_version=temp_ev.version,
+            new_value="Co-working Bình Thạnh (xác nhận)",
+        )
+        assert ok_default is True
+        v3 = store.list_all_events("Minh", "dia_chi_lam_viec", scope="lich_lam_viec")[-1]
+        expected_today = max(datetime.date.today().isoformat(), temp_ev.received_on)
+        assert v3.received_on == expected_today
+        assert v3.received_on >= temp_ev.received_on
+        assert v3.valid_to == "2026-06-15"
+
+        ok_explicit, _ = store.commit_if_unchanged(
+            v3.event_id,
+            expected_version=v3.version,
+            new_value="Co-working Bình Thạnh (ghi nhận thủ công)",
+            received_on="2026-06-21",
+        )
+        assert ok_explicit is True
+        v4 = store.list_all_events("Minh", "dia_chi_lam_viec", scope="lich_lam_viec")[-1]
+        assert v4.received_on == "2026-06-21"
+
+
+def test_user_profile_pending_never_overwrites_confirmed(tmp_path: Path) -> None:
+    """`status='pending'` (kể cả ở scope cụ thể hơn) không được ghi đè `fact`/`plan` đã chốt."""
+    from chapter05.feya_assistant.memory_strategies import TemporalMemoryStore, UserProfileMemory
+
+    with TemporalMemoryStore(db_path=tmp_path / "profile_pending.db") as store:
+        store.record_event(
+            entity="Minh",
+            attribute="gio_doc",
+            value="20:00 mỗi tối",
+            scope="general",
+            valid_from="2026-06-01",
+            received_on="2026-06-01",
+            status="fact",
+            source_turn_id="T-01-01",
+        )
+        store.record_event(
+            entity="Minh",
+            attribute="gio_doc",
+            value="Cân nhắc 06:30 sáng",
+            scope="ke_hoach_doc_sach",
+            valid_from="2026-06-16",
+            received_on="2026-06-16",
+            status="pending",
+            source_turn_id="T-05-02",
+        )
+        store.record_event(
+            entity="Minh",
+            attribute="ghi_chu_phu",
+            value="Ý tưởng chung",
+            scope="general",
+            valid_from="2026-06-10",
+            received_on="2026-06-10",
+            status="pending",
+            source_turn_id="T-02-01",
+        )
+        store.record_event(
+            entity="Minh",
+            attribute="ghi_chu_phu",
+            value="Ý tưởng đọc ban công",
+            scope="ke_hoach_doc_sach",
+            valid_from="2026-06-11",
+            received_on="2026-06-11",
+            status="pending",
+            source_turn_id="T-02-02",
+        )
+
+        grouped = UserProfileMemory(store).build_profile(
+            "Minh",
+            scope="ke_hoach_doc_sach",
+            effective_at="2026-06-20",
+            known_at="2026-06-20",
+        )
+        assert [(e.scope, e.attribute, e.value) for e in grouped["confirmed"]] == [
+            ("general", "gio_doc", "20:00 mỗi tối")
+        ]
+        pending_keys = {(e.scope, e.attribute) for e in grouped["pending"]}
+        assert pending_keys == {
+            ("ke_hoach_doc_sach", "gio_doc"),
+            ("general", "ghi_chu_phu"),
+            ("ke_hoach_doc_sach", "ghi_chu_phu"),
+        }
+
+
+@pytest.mark.asyncio
+async def test_evaluate_memory_recall_surfaces_grader_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`evaluate_memory_recall()` phải báo `ok=False, score=None` khi OpenJudge trả lỗi."""
+    from openjudge.graders.base_grader import GraderScore
+    from openjudge.graders.common import correctness
+
+    import chapter05.feya_assistant.evaluator as ev_mod
+
+    offline_res = await ev_mod.evaluate_memory_recall(
+        question="Văn phòng?",
+        expected="Thủ Đức",
+        predicted="Thủ Đức",
+        use_openjudge=False,
+    )
+    assert offline_res["ok"] is True
+    assert offline_res["error"] is None
+
+    class _FakeErrCorrectnessGrader:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def aevaluate(self, **kwargs: object) -> GraderScore:
+            return GraderScore(
+                name="correctness",
+                score=0.0,
+                reason="Evaluation error: simulated recall timeout",
+            )
+
+    monkeypatch.setattr(ev_mod, "create_openjudge_deepseek_model", lambda **kwargs: object())
+    monkeypatch.setattr(correctness, "CorrectnessGrader", _FakeErrCorrectnessGrader)
+
+    err_res = await ev_mod.evaluate_memory_recall(
+        question="Văn phòng?",
+        expected="Thủ Đức",
+        predicted="Thủ Đức",
+        use_openjudge=True,
+    )
+    assert err_res["ok"] is False
+    assert err_res["score"] is None
+    assert err_res["normalized_score"] is None
+    assert err_res["passed"] is False
+    assert err_res["error"] is not None
+    assert "simulated recall timeout" in err_res["error"]
+
+    class _FakeOkCorrectnessGrader:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        async def aevaluate(self, **kwargs: object) -> GraderScore:
+            return GraderScore(name="correctness", score=4.0, reason="Matches reference.")
+
+    monkeypatch.setattr(correctness, "CorrectnessGrader", _FakeOkCorrectnessGrader)
+    ok_res = await ev_mod.evaluate_memory_recall(
+        question="Văn phòng?",
+        expected="Thủ Đức",
+        predicted="Thủ Đức",
+        use_openjudge=True,
+    )
+    assert ok_res["ok"] is True
+    assert ok_res["error"] is None
+    assert ok_res["score"] == 4.0
+    assert ok_res["passed"] is True
+
+
+def test_expand_evidence_excludes_included_nodes_from_dropped() -> None:
+    """Node đã được đưa vào `included_ids` không bao giờ được xuất hiện trong `dropped_ids`."""
+    from chapter05.feya_assistant.memory_strategies import RelationGraphMemory
+
+    graph = RelationGraphMemory()
+    n1 = graph.add_note(content="Ghi chú hạt giống 1", note_id="N-01")
+    n2 = graph.add_note(content="Ghi chú láng giềng 2", note_id="N-02")
+    n3 = graph.add_note(content="Ghi chú láng giềng 3", note_id="N-03")
+    graph.link_notes(n1.note_id, n2.note_id, reason="seed-to-neighbor")
+    graph.link_notes(n1.note_id, n3.note_id, reason="extra-neighbor")
+
+    expanded = graph.expand_evidence([n1.note_id, n2.note_id], max_neighbors=0, max_chars=500)
+    assert expanded["included_ids"] == ["N-01", "N-02"]
+    assert expanded["dropped_ids"] == ["N-03"]
+    assert set(expanded["included_ids"]).isdisjoint(expanded["dropped_ids"])
+
+
+def test_feya_system_prompt_matches_enable_reme() -> None:
+    """Chỉ nhắc `memory_search` của ReMe trong system prompt khi `enable_reme=True`."""
+    from chapter05.feya_assistant.main import build_feya_system_prompt
+
+    without_reme = build_feya_system_prompt(enable_reme=False)
+    with_reme = build_feya_system_prompt(enable_reme=True)
+    assert "memory_search" not in without_reme
+    assert "query_temporal_memory" in without_reme
+    assert "memory_search" in with_reme

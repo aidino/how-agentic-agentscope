@@ -20,7 +20,7 @@ Cài chung trong **1 lockfile duy nhất** (không xung đột dependency, giữ
 | `feya_assistant/evaluator.py` | `compute_token_f1` (offline, không kéo `jieba`), `compute_evidence_recall`, `evaluate_memory_recall` (`CorrectnessGrader`), `evaluate_memory_write` (`MemoryAccuracyGrader` + `MemoryDetailPreservationGrader`). |
 | `feya_assistant/main.py` | `MemoryCandidate`, `validate_candidates_against_source`, `extract_memory_candidates` (DeepSeek structured output — baseline Lab 5-5), `build_feya_memory_tools`, `build_feya_agent` và CLI. |
 | `configs/tuft_memory_writer.yaml` | Cấu hình máy chủ `TuFT` chuẩn `agentscope-ai/TuFT` cho fine-tuning LoRA SFT memory writer (`capabilities: [training]`, `Qwen/Qwen3-4B`). |
-| `tests/test_ch05_offline.py` | 11 kiểm thử offline (0 LLM token): bitemporal + append-only optimistic locking, multi-hop A-MEM, summary readback, fixture/profile, `ReMeMiddleware` + local embedding offline, offline evaluator, schema YAML `TuFT`, kiểm chứng `quote`/ngày phiên, idempotent `populate_stores_from_history`, và surfacing lỗi `Evaluation error:` từ OpenJudge. |
+| `tests/test_ch05_offline.py` | 16 kiểm thử offline (0 LLM token): bitemporal (`valid_to`, ISO `YYYY-MM-DD`, append-only `commit_if_unchanged` cập nhật `received_on`), multi-hop A-MEM (lexical word-overlap + không lặp `dropped_ids`), summary readback, fixture/profile (chống `pending` ghi đè `fact`/`plan`), `ReMeMiddleware` + local embedding offline, offline evaluator, schema YAML `TuFT`, kiểm chứng `quote`/ngày phiên, idempotent `populate_stores_from_history`, system prompt khớp `enable_reme`, và surfacing lỗi `Evaluation error:` cho cả `evaluate_memory_write` lẫn `evaluate_memory_recall`. |
 | `tests/test_ch05_live.py` | 3 kịch bản live DeepSeek + OpenJudge: Naive vs Bitemporal/ReMe, Multi-hop + Summary Readback, OpenJudge chấm 4 câu hồi tưởng + Memory Writer graders. |
 
 ## Cách chạy
@@ -34,7 +34,7 @@ uv sync --python 3.12 --extra dev --extra rag --extra memory
 # 2. Kiểm thử offline (0 LLM token)
 uv run pytest code/chapter05/tests/test_ch05_offline.py -v
 
-# 3. Kiểm thử đầy đủ (11 offline + 3 live DeepSeek & OpenJudge, 0 warnings)
+# 3. Kiểm thử đầy đủ (16 offline + 3 live DeepSeek & OpenJudge, 0 warnings)
 uv run pytest code/chapter05/tests/ -v -s
 
 # 4. Chạy CLI Feya demo & structured memory writer

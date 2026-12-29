@@ -14,6 +14,7 @@ Bao gồm 4 lớp độc lập bám sát bản chất `how-agentic` Chương 5:
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import math
@@ -32,10 +33,26 @@ DEFAULT_TEMPORAL_DB_PATH = (
     Path(__file__).resolve().parents[1] / "outputs" / "feya_temporal.db"
 )
 _WORD_RE = re.compile(r"[\w]+", re.UNICODE)
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _tokenize(text: str) -> list[str]:
     return [tok.lower() for tok in _WORD_RE.findall(text or "")]
+
+
+def _validate_iso_date(value: str, field_name: str) -> str:
+    """Kiểm tra ngày ISO chuẩn `YYYY-MM-DD` để tránh SQLite so sánh chuỗi sai thứ tự."""
+    if not isinstance(value, str) or not _ISO_DATE_RE.match(value):
+        raise ValueError(
+            f"{field_name} phải có định dạng ISO YYYY-MM-DD, nhận được: {value!r}"
+        )
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"{field_name} không phải ngày lịch hợp lệ (YYYY-MM-DD): {value!r}"
+        ) from exc
+    return value
 
 
 @dataclass(frozen=True)
@@ -53,6 +70,7 @@ class TemporalEvent:
     source_turn_id: str
     quote: str
     version: int = 1
+    valid_to: str | None = None
 
 
 class TemporalMemoryStore:
@@ -82,6 +100,7 @@ class TemporalMemoryStore:
                     value TEXT NOT NULL,
                     scope TEXT NOT NULL,
                     valid_from TEXT NOT NULL,
+                    valid_to TEXT,
                     received_on TEXT NOT NULL,
                     status TEXT NOT NULL,
                     source_turn_id TEXT NOT NULL,
@@ -90,6 +109,12 @@ class TemporalMemoryStore:
                 )
                 """
             )
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(temporal_events)").fetchall()
+            }
+            if "valid_to" not in cols:
+                self._conn.execute("ALTER TABLE temporal_events ADD COLUMN valid_to TEXT")
             self._conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_temporal_lookup
@@ -120,6 +145,7 @@ class TemporalMemoryStore:
             source_turn_id=row["source_turn_id"],
             quote=row["quote"],
             version=int(row["version"]),
+            valid_to=row["valid_to"],
         )
 
     def record_event(
@@ -130,6 +156,7 @@ class TemporalMemoryStore:
         value: str,
         scope: str = "general",
         valid_from: str,
+        valid_to: str | None = None,
         received_on: str,
         status: MemoryStatus = "fact",
         source_turn_id: str = "",
@@ -139,9 +166,19 @@ class TemporalMemoryStore:
     ) -> TemporalEvent:
         """Ghi nối thêm một phiên bản sự kiện (không xóa vật lý bản ghi cũ).
 
-        Khi `if_exists="ignore"` và `event_id` đã tồn tại, trả về bản ghi hiện có
-        mà không chèn trùng hay tăng `version`.
+        Mọi mốc ngày đều được xác thực chuẩn ISO `YYYY-MM-DD`; nếu có `valid_to`
+        thì bắt buộc `valid_to >= valid_from`. Khi `if_exists="ignore"` và
+        `event_id` đã tồn tại, trả về bản ghi hiện có mà không chèn trùng hay tăng `version`.
         """
+        _validate_iso_date(valid_from, "valid_from")
+        _validate_iso_date(received_on, "received_on")
+        if valid_to is not None:
+            _validate_iso_date(valid_to, "valid_to")
+            if valid_to < valid_from:
+                raise ValueError(
+                    f"valid_to ({valid_to}) phải >= valid_from ({valid_from})"
+                )
+
         eid = event_id or f"EV-{uuid.uuid4().hex[:10]}"
         with self._conn:
             if if_exists == "ignore":
@@ -164,8 +201,8 @@ class TemporalMemoryStore:
                 """
                 INSERT INTO temporal_events (
                     event_id, entity, attribute, value, scope,
-                    valid_from, received_on, status, source_turn_id, quote, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    valid_from, valid_to, received_on, status, source_turn_id, quote, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     eid,
@@ -174,6 +211,7 @@ class TemporalMemoryStore:
                     value,
                     scope,
                     valid_from,
+                    valid_to,
                     received_on,
                     status,
                     source_turn_id,
@@ -193,6 +231,7 @@ class TemporalMemoryStore:
             source_turn_id=source_turn_id,
             quote=quote,
             version=next_version,
+            valid_to=valid_to,
         )
 
     def list_all_events(
@@ -237,14 +276,17 @@ class TemporalMemoryStore:
         known_at: str,
         scope: str | None = None,
     ) -> list[TemporalEvent]:
+        _validate_iso_date(effective_at, "effective_at")
+        _validate_iso_date(known_at, "known_at")
         if scope is not None:
             rows = self._conn.execute(
                 """
                 SELECT * FROM temporal_events
                 WHERE entity = ? AND attribute = ? AND scope = ?
                   AND received_on <= ? AND valid_from <= ?
+                  AND (valid_to IS NULL OR valid_to >= ?)
                 """,
-                (entity, attribute, scope, known_at, effective_at),
+                (entity, attribute, scope, known_at, effective_at, effective_at),
             ).fetchall()
         else:
             rows = self._conn.execute(
@@ -252,8 +294,9 @@ class TemporalMemoryStore:
                 SELECT * FROM temporal_events
                 WHERE entity = ? AND attribute = ?
                   AND received_on <= ? AND valid_from <= ?
+                  AND (valid_to IS NULL OR valid_to >= ?)
                 """,
-                (entity, attribute, known_at, effective_at),
+                (entity, attribute, known_at, effective_at, effective_at),
             ).fetchall()
         return [self._row_to_event(r) for r in rows]
 
@@ -317,6 +360,8 @@ class TemporalMemoryStore:
         known_at: str,
     ) -> list[TemporalEvent]:
         """Trả về tất cả bản ghi đang hiệu lực thuộc các `scopes` chỉ định."""
+        _validate_iso_date(effective_at, "effective_at")
+        _validate_iso_date(known_at, "known_at")
         if not scopes:
             return []
         placeholders = ",".join("?" for _ in scopes)
@@ -325,8 +370,9 @@ class TemporalMemoryStore:
             SELECT * FROM temporal_events
             WHERE entity = ? AND scope IN ({placeholders})
               AND received_on <= ? AND valid_from <= ?
+              AND (valid_to IS NULL OR valid_to >= ?)
             """,
-            (entity, *sorted(scopes), known_at, effective_at),
+            (entity, *sorted(scopes), known_at, effective_at, effective_at),
         ).fetchall()
         events = [self._row_to_event(r) for r in rows]
         latest_by_key: dict[tuple[str, str], TemporalEvent] = {}
@@ -348,12 +394,17 @@ class TemporalMemoryStore:
         expected_version: int,
         new_value: str,
         new_status: MemoryStatus | None = None,
+        received_on: str | None = None,
     ) -> tuple[bool, str]:
         """Ghi nối thêm phiên bản kế nhiệm (append-only) nếu phiên bản đọc vẫn là mới nhất.
 
         Không sửa tại chỗ dòng lịch sử cũ để tránh xung đột `version` giữa các dòng
-        cùng `(entity, attribute, scope)` và bảo toàn dấu vết kiểm toán.
+        cùng `(entity, attribute, scope)` và bảo toàn dấu vết kiểm toán. Nếu không
+        truyền `received_on`, tự dùng ngày hôm nay (`max(today, old_received_on)`) để
+        bảo toàn transaction time bất biến theo đúng mô hình bitemporal.
         """
+        if received_on is not None:
+            _validate_iso_date(received_on, "received_on")
         try:
             self._conn.execute("BEGIN IMMEDIATE")
             row = self._conn.execute(
@@ -383,14 +434,19 @@ class TemporalMemoryStore:
                     f"dòng gốc v{row_version}, mới nhất hiện tại v{current_max}",
                 )
 
+            resolved_received_on = (
+                received_on
+                if received_on is not None
+                else max(datetime.date.today().isoformat(), str(row["received_on"]))
+            )
             new_eid = f"EV-{uuid.uuid4().hex[:10]}"
             next_version = current_max + 1
             self._conn.execute(
                 """
                 INSERT INTO temporal_events (
                     event_id, entity, attribute, value, scope,
-                    valid_from, received_on, status, source_turn_id, quote, version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    valid_from, valid_to, received_on, status, source_turn_id, quote, version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_eid,
@@ -399,7 +455,8 @@ class TemporalMemoryStore:
                     new_value,
                     row["scope"],
                     row["valid_from"],
-                    row["received_on"],
+                    row["valid_to"],
+                    resolved_received_on,
                     new_status or row["status"],
                     row["source_turn_id"],
                     row["quote"],
@@ -623,10 +680,12 @@ class RelationGraphMemory:
             if seed is None:
                 continue
             for link in seed.links:
+                target = link["target"]
                 if added_neighbors >= max_neighbors:
-                    dropped_ids.append(link["target"])
+                    if target not in seen:
+                        dropped_ids.append(target)
                     continue
-                if _try_add(link["target"]):
+                if _try_add(target):
                     added_neighbors += 1
 
         return {
@@ -658,21 +717,20 @@ class UserProfileMemory:
             effective_at=effective_at,
             known_at=known_at,
         )
-        # Nếu cùng một attribute có ở cả `general` và `scope`, ưu tiên `scope` cụ thể
-        dedup: dict[str, TemporalEvent] = {}
+        # Tách riêng confirmed (`fact`/`plan`) và `pending`: không bao giờ để
+        # `pending` (kể cả ở `scope` cụ thể hơn) ghi đè bản `fact`/`plan` đã xác nhận.
+        confirmed_by_attr: dict[str, TemporalEvent] = {}
+        pending_by_key: dict[tuple[str, str], TemporalEvent] = {}
         for ev in sorted(events, key=lambda e: 0 if e.scope == "general" else 1):
-            dedup[ev.attribute] = ev
-
-        grouped: dict[str, list[TemporalEvent]] = {
-            "confirmed": [],
-            "pending": [],
-        }
-        for ev in dedup.values():
             if ev.status == "pending":
-                grouped["pending"].append(ev)
+                pending_by_key[(ev.scope, ev.attribute)] = ev
             else:
-                grouped["confirmed"].append(ev)
-        return grouped
+                confirmed_by_attr[ev.attribute] = ev
+
+        return {
+            "confirmed": list(confirmed_by_attr.values()),
+            "pending": list(pending_by_key.values()),
+        }
 
     def render_profile(
         self,
@@ -703,7 +761,8 @@ class UserProfileMemory:
             lines.append("**Đang cân nhắc (pending — chưa quyết định, không ghi đè bản cũ):**")
             for ev in grouped["pending"]:
                 lines.append(
-                    f"- [pending] {ev.attribute}: {ev.value} (source={ev.source_turn_id})"
+                    f"- [pending] {ev.attribute}: {ev.value} "
+                    f"(scope={ev.scope}, source={ev.source_turn_id})"
                 )
         if not grouped["confirmed"] and not grouped["pending"]:
             lines.append("- (chưa có ký ức phù hợp trong phạm vi và mốc thời gian này)")
@@ -888,6 +947,7 @@ def populate_stores_from_history(
             value=ev["value"],
             scope=ev.get("scope", "general"),
             valid_from=ev["valid_from"],
+            valid_to=ev.get("valid_to"),
             received_on=ev["received_on"],
             status=ev.get("status", "fact"),
             source_turn_id=ev.get("source_turn_id", ""),

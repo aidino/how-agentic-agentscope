@@ -11,6 +11,10 @@ Lưu ý kỹ thuật đã xác minh trên `.venv` (`agentscope==2.0.13`, `reme-a
   trong cùng tiến trình mà không cần API key ngoài.
 - Nếu chạy `reme` standalone qua HTTP server bên ngoài yêu cầu OpenAI-compatible
   `/v1/embeddings`, dùng `start_reme_http_embedding_adapter()`.
+- **Ghim thuộc tính nội bộ (private API pin):** các helper `write_reme_daily_card`,
+  `reindex_reme_workspace` và `search_reme_memories` gọi trực tiếp thuộc tính nội bộ
+  của **`agentscope==2.0.13`** (`_app`, `_ensure_started`, `_search`). Khi nâng cấp
+  `agentscope`, cần kiểm tra lại hợp đồng nội bộ của `ReMeMiddleware`.
 """
 
 from __future__ import annotations
@@ -89,7 +93,11 @@ async def write_reme_daily_card(
     tên tham số `name` trong `ReMeMiddleware._run_job(self, name, **kwargs)`.
     """
     await mw._ensure_started()
-    assert mw._app is not None
+    if mw._app is None:
+        raise RuntimeError(
+            "ReMeMiddleware._app chưa được khởi tạo sau _ensure_started(); "
+            "kiểm tra tương thích phiên bản agentscope==2.0.13."
+        )
     kwargs: dict[str, Any] = {
         "name": name,
         "description": description,
@@ -112,7 +120,11 @@ async def write_reme_daily_card(
 async def reindex_reme_workspace(mw: ReMeMiddleware) -> Any:
     """Xây lại chỉ mục BM25 + vector cho toàn bộ thẻ Markdown trong workspace ReMe."""
     await mw._ensure_started()
-    assert mw._app is not None
+    if mw._app is None:
+        raise RuntimeError(
+            "ReMeMiddleware._app chưa được khởi tạo sau _ensure_started(); "
+            "kiểm tra tương thích phiên bản agentscope==2.0.13."
+        )
     response = await mw._app.run_job("reindex")
     if getattr(response, "success", True) is False:
         raise RuntimeError(

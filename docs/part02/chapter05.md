@@ -110,7 +110,7 @@ Ngoài ra, khi tác vụ nén nền (background consolidation) định cập nh�
 
 Hai lỗ hổng truy hồi thường bị đánh đồng nhưng cần **hai cơ chế khác nhau**:
 
-1. **Thiếu tiền đề liên kết (A-MEM / Relation Graph — Lab `5-3`):** Hỏi *"Dự án Minh phụ trách dùng công nghệ gì?"* đòi hỏi đi 2 bước trên đồ thị: `Minh --(phu_trach)--> DuAn_SaoKhue --(su_dung_cong_nghe)--> {ZvecStore, ReMe, OpenJudge}`. A-MEM lưu mỗi mẩu ký ức như một thẻ ghi chú Zettelkasten; khi có thông tin mới, `evolve_note()` chỉ cập nhật `keywords`/`tags`/`context` và liên kết — **giữ nguyên `content` gốc** để không làm sai lệch bằng chứng. Đồng thời, `expand_evidence()` áp trần `max_neighbors` và `max_chars` vì mở rộng ồ ạt các cạnh nhiễu sẽ **đẩy bay bằng chứng thật** khỏi ngân sách ngữ cảnh.
+1. **Thiếu tiền đề liên kết (A-MEM / Relation Graph — Lab `5-3`):** Hỏi *"Dự án Minh phụ trách dùng công nghệ gì?"* đòi hỏi đi 2 bước trên đồ thị: `Minh --(phu_trach)--> DuAn_SaoKhue --(su_dung_cong_nghe)--> {ZvecStore, ReMe, OpenJudge}`. A-MEM lưu mỗi mẩu ký ức như một thẻ ghi chú Zettelkasten; khi có thông tin mới, `evolve_note()` chỉ cập nhật `keywords`/`tags`/`context` và liên kết — **giữ nguyên `content` gốc** để không làm sai lệch bằng chứng. Đồng thời, `expand_evidence()` áp trần `max_neighbors` và `max_chars` vì mở rộng ồ ạt các cạnh nhiễu sẽ **đẩy bay bằng chứng thật** khỏi ngân sách ngữ cảnh. *(Lưu ý giới hạn triển khai: `RelationGraphMemory` trong `memory_strategies.py` là bản minh họa nhẹ dựa trên **khớp từ vựng lexical** ở `search_notes()` và cập nhật metadata thủ công qua `evolve_note()`, chưa tích hợp vector embedding hay LLM tự động tiến hóa/nối liên kết như bài báo A-MEM đầy đủ.)*
 2. **Mất chi tiết trong tóm tắt (Summary Readback — Lab `5-4`):** Bản tóm tắt `SUM-sess-04` chỉ viết *"Nhóm họp tổng kết tại quán Mây Chiều chiều 14/06"*. Muốn biết Minh dùng đồ uống gì và ngồi bàn số mấy, Agent phải bám `turn_id` (`T-04-01`) để **đọc lại nguyên văn** kèm láng giềng cùng phiên (`neighbor_window=1` → lấy được `T-04-02`: *"cà phê muối ít đường và trà ô long rang nhài ... bàn số 7 sát cửa sổ"*).
 
 ### 2.4. Bốn mẫu xếp hạng & kiến trúc nghiên cứu cốt lõi (Mục 5.2–5.4 `how-agentic`)
@@ -229,7 +229,7 @@ result = await grader.aevaluate(
 
 ### 3.3. Khi nào thực sự cần `TuFT` để fine-tune Memory Writer nhỏ?
 
-Trong Lab `5-5` của `how-agentic`, bài toán là huấn luyện một model nhỏ chuyên rút trích ứng viên ký ức (`fact` / `plan` / `pending` / `preference`). Trên máy RTX 3070 8 GB, chạy **DeepSeek structured output** (`extract_memory_candidates`) + kiểm chứng `quote` xác định là baseline rất rẻ và đạt điểm tuyệt đối (`accuracy=1.0, detail=1.0`).
+Trong Lab `5-5` của `how-agentic`, bài toán là huấn luyện một model nhỏ chuyên rút trích ứng viên ký ức (`fact` / `plan` / `pending` / `preference`). Trên máy RTX 3070 8 GB, chạy **DeepSeek structured output** (`extract_memory_candidates`) + kiểm chứng `quote` xác định là baseline rất rẻ và đạt **`1.0/1.0` trên 1 ca kiểm chứng mẫu (chưa phải benchmark thống kê diện rộng)** (`accuracy=1.0, detail=1.0`).
 
 Vậy **khi nào mới đáng bật [`configs/tuft_memory_writer.yaml`](../../code/chapter05/configs/tuft_memory_writer.yaml)** trên GPU cluster (>= 16–24 GB VRAM)?
 
@@ -299,10 +299,10 @@ Phiên bản đã xác minh trực tiếp trong `.venv`:
 ### 4.3. Lệnh chạy kiểm thử & CLI
 
 ```bash
-# 1. Chạy 11 bài test offline (0 LLM token, gồm cả ReMeMiddleware + LocalEmbeddingModel)
+# 1. Chạy 16 bài test offline (0 LLM token, gồm cả ReMeMiddleware + LocalEmbeddingModel)
 uv run pytest code/chapter05/tests/test_ch05_offline.py -v
 
-# 2. Chạy toàn bộ 11 offline + 3 live DeepSeek & OpenJudge
+# 2. Chạy toàn bộ 16 offline + 3 live DeepSeek & OpenJudge
 uv run pytest code/chapter05/tests/ -v -s
 
 # 3. Chạy thử trợ lý Feya CLI (demo multi-hop & hồ sơ scope)
@@ -349,9 +349,11 @@ Giao diện `chapter05.feya_assistant.reme_bridge.create_reme_middleware` đư�
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm (dữ liệu chạy thật)
 
-Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv run pytest code/chapter05/tests/ -v -s` (mỗi câu hỏi live chạy trên một `Agent` + `AgentState` **độc lập hoàn toàn**, không rò rỉ ngữ cảnh chéo) trên máy Linux (Python 3.12.15, `agentscope==2.0.13`, `reme-ai==0.4.2.3`, `py-openjudge==0.2.5`, `deepseek-chat`, `temperature=0.0`, `thinking_enable=False`): **14/14 passed trong 32.24s, 0 warnings.**
+Toàn bộ kết quả thực nghiệm live dưới đây trích trực tiếp từ lần chạy `uv run pytest code/chapter05/tests/ -v -s` trước bản vá (mỗi câu hỏi live chạy trên một `Agent` + `AgentState` **độc lập hoàn toàn**, không rò rỉ ngữ cảnh chéo) trên máy Linux (Python 3.12.15, `agentscope==2.0.13`, `reme-ai==0.4.2.3`, `py-openjudge==0.2.5`, `deepseek-chat`, `temperature=0.0`, `thinking_enable=False`): **14/14 passed trong 32.24s, 0 warnings.** *(Sau bản vá cứng hóa bitemporal/profile/evaluator, bộ kiểm thử hiện gồm **16 offline + 3 live = 19 tests**.)*
 
-### 5.1. Kịch bản 1 — Chọn theo `received_on` (naive) vs Ký ức hai chiều thời gian (`TemporalMemoryStore` + `ReMe`)
+### 5.1. Kịch bản 1 — Chọn theo `received_on` (naive) vs Ký ức hai chiều thời gian (`TemporalMemoryStore`) + smoke `ReMe` standalone
+
+> **Lưu ý trung thực về luồng chạy Kịch bản 1:** Trong `test_live_temporal_history_vs_bitemporal_reme`, `ReMeMiddleware` được kiểm chứng **standalone** (gọi `write_reme_daily_card` → `search_reme_memories` → `close()`) **trước** khi khởi tạo `feya_agent(enable_reme=False)` để trả lời thông qua `TemporalMemoryStore` — tức là câu trả lời live của `feya_agent` trong test này **không** gọi tool `memory_search` nội tại của ReMe trong cùng một lượt chạy.
 
 | Chiến lược | Câu trả lời thật cho *"Tính đến 20/06/2026, văn phòng hiện tại của Minh ở đâu?"* | Đúng/Sai | Số lượt gọi tool | Input / Output tokens |
 | --- | --- | --- | --- | --- |
@@ -409,7 +411,7 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 
 *(Lưu ý thiết kế tinh tế: ở đây writer gộp kế hoạch hiện hành và ý tưởng `pending` vào chung 1 ứng viên. Nếu triển khai production nghiêm ngặt hơn như `5-5` bản gốc, bạn nên tách thành 2 ứng viên riêng với 2 `key` khác nhau để khi người dùng bác bỏ ý tưởng buổi sáng thì không vô tình xóa luôn lịch 20 phút buổi tối.)*
 
-### 5.5. Bảng kiểm thử tổng hợp (11 Offline + 3 Live = 14/14 PASS, 0 Warnings)
+### 5.5. Bảng kiểm thử tổng hợp (16 Offline + 3 Live = 19 Tests)
 
 | Bộ test | Ca kiểm thử | Cơ chế xác minh | Kết quả |
 | --- | --- | --- | --- |
@@ -424,9 +426,14 @@ Toàn bộ kết quả dưới đây trích trực tiếp từ lần chạy `uv 
 | Offline | `test_history_fixture_quotes_and_session_dates_grounded` | Mọi `quote` nằm trong `source_turn_id`, mọi `timestamp` khớp `session.date` | PASSED |
 | Offline | `test_populate_stores_from_history_is_idempotent` | Nạp lặp 2 lần không nhân đôi dòng trong SQLite | PASSED |
 | Offline | `test_evaluate_memory_write_surfaces_grader_error` | Phát hiện `"Evaluation error: ..."` trả `ok=False, score=None` thay vì `0.0` | PASSED |
-| Live | `test_live_temporal_history_vs_bitemporal_reme` | Naive (Bình Thạnh ❌) vs Temporal + ReMe (Thủ Đức ✅) | PASSED |
-| Live | `test_live_multihop_relation_and_summary_readback` | 2 `Agent` độc lập: Sao Khuê 2-hop + quán Mây Chiều readback `T-04-02` | PASSED |
-| Live | `test_live_openjudge_scores_and_structured_memory_writer` | 4 `Agent` độc lập: OpenJudge 4/4 PASS (`3.0–5.0/5.0`), writer `ok=True`, `acc=1.0`, `detail=1.0` | PASSED |
+| Offline | `test_temporal_valid_to_iso_validation_and_commit_received_on` | Xác thực ISO `YYYY-MM-DD`, hết hạn `valid_to`, và `received_on` mới trên `commit_if_unchanged` | PASSED |
+| Offline | `test_user_profile_pending_never_overwrites_confirmed` | Không để `pending` (kể cả scope cụ thể hơn) ghi đè `fact`/`plan`, giữ riêng theo `(scope, attribute)` | PASSED |
+| Offline | `test_evaluate_memory_recall_surfaces_grader_error` | Phát hiện `"Evaluation error: ..."` trong `evaluate_memory_recall()` trả `ok=False, score=None` | PASSED |
+| Offline | `test_expand_evidence_excludes_included_nodes_from_dropped` | Node đã vào `included_ids` không bị lặp trong `dropped_ids` | PASSED |
+| Offline | `test_feya_system_prompt_matches_enable_reme` | Chỉ nhắc `memory_search` của ReMe khi `enable_reme=True` | PASSED |
+| Live | `test_live_temporal_history_vs_bitemporal_reme` | Naive (Bình Thạnh ❌) vs `ReMeMiddleware` smoke standalone (ghi + tìm + đóng) rồi `feya_agent(enable_reme=False)` trả lời qua `TemporalMemoryStore` (Thủ Đức ✅) | PASSED (lần chạy live trước) |
+| Live | `test_live_multihop_relation_and_summary_readback` | 2 `Agent` độc lập: Sao Khuê 2-hop + quán Mây Chiều readback `T-04-02` | PASSED (lần chạy live trước) |
+| Live | `test_live_openjudge_scores_and_structured_memory_writer` | 4 `Agent` độc lập: OpenJudge 4/4 PASS (`3.0–5.0/5.0`), writer `ok=True`, `acc=1.0`, `detail=1.0` (1 ca mẫu) | PASSED (lần chạy live trước) |
 
 ---
 

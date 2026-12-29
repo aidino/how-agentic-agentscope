@@ -105,6 +105,8 @@ async def evaluate_memory_recall(
             "expected": expected,
             "predicted": predicted,
             "backend": "offline:token_f1",
+            "ok": True,
+            "error": None,
             "score": round(token_f1, 4),
             "normalized_score": round(token_f1, 4),
             "passed": token_f1 >= 0.5,
@@ -131,40 +133,44 @@ async def evaluate_memory_recall(
         context=context,
     )
 
-    error = getattr(result, "error", None)
-    if error:
+    raw_score, reason, err_text = _parse_grader_result(result)
+    if err_text is not None or raw_score is None:
+        err_msg = err_text or reason or "Unknown OpenJudge error"
         return {
             "question": question,
             "expected": expected,
             "predicted": predicted,
             "backend": "openjudge:CorrectnessGrader",
-            "score": 0.0,
-            "normalized_score": 0.0,
+            "ok": False,
+            "error": err_msg,
+            "score": None,
+            "normalized_score": None,
             "passed": False,
-            "reason": f"Lỗi OpenJudge: {error}",
+            "reason": reason if reason.startswith("Evaluation error:") else f"Lỗi OpenJudge: {err_msg}",
             "token_f1": round(token_f1, 4),
             "exact_match": exact_match,
-            "metadata": {"error": str(error)},
+            "metadata": {"error": err_msg},
         }
 
-    raw_score = float(getattr(result, "score", 0.0))
     normalized = max(0.0, min(1.0, (raw_score - 1.0) / 4.0))
     return {
         "question": question,
         "expected": expected,
         "predicted": predicted,
         "backend": "openjudge:CorrectnessGrader",
+        "ok": True,
+        "error": None,
         "score": raw_score,
         "normalized_score": round(normalized, 4),
         "passed": raw_score >= threshold,
-        "reason": str(getattr(result, "reason", "")),
+        "reason": reason,
         "token_f1": round(token_f1, 4),
         "exact_match": exact_match,
         "metadata": dict(getattr(result, "metadata", {}) or {}),
     }
 
 
-def _parse_binary_memory_result(res: Any) -> tuple[float | None, str, str | None]:
+def _parse_grader_result(res: Any) -> tuple[float | None, str, str | None]:
     """Phát hiện lỗi OpenJudge kể cả khi grader bắt ngoại lệ và trả `score=0.0, reason="Evaluation error: ..."`."""
     reason = str(getattr(res, "reason", "") or "")
     raw_error = getattr(res, "error", None)
@@ -177,6 +183,10 @@ def _parse_binary_memory_result(res: Any) -> tuple[float | None, str, str | None
     if reason.startswith("Evaluation error:"):
         return None, reason, reason
     return float(getattr(res, "score", 0.0)), reason, None
+
+
+def _parse_binary_memory_result(res: Any) -> tuple[float | None, str, str | None]:
+    return _parse_grader_result(res)
 
 
 async def evaluate_memory_write(
