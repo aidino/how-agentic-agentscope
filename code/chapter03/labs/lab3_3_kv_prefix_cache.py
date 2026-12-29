@@ -19,7 +19,7 @@ from shared.config import create_deepseek_model
 
 
 def build_stable_travel_prefix(group_tag: str) -> str:
-    """Tạo tiền tố tài liệu du lịch Đà Lạt ổn định > 1.800 token trên cả cl100k_base và DeepSeek."""
+    """Tạo tiền tố tài liệu du lịch Đà Lạt ổn định > 4.300 token trên cả cl100k_base và DeepSeek."""
     raw_catalog = DEFAULT_CATALOG_PATH.read_text(encoding="utf-8")
     excerpt = raw_catalog[:8500]
     return (

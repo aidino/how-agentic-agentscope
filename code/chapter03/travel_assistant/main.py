@@ -18,6 +18,7 @@ from agentscope.model import ChatModelBase
 
 from chapter03.travel_assistant.context_middleware import (
     DEFAULT_OFFLOAD_DIR,
+    RouterTelemetryWrapper,
     build_context_agent,
 )
 from shared.config import create_deepseek_model
@@ -34,21 +35,33 @@ DEFAULT_PROMPT = (
 def build_router_middleware(
     *,
     max_input_tokens: int,
+    fast_max_tokens: int = 800,
+    deep_max_tokens: int = 6000,
+    compress_after: bool = False,
     fast_model: ChatModelBase | None = None,
     deep_model: ChatModelBase | None = None,
-    classifier_model: ClassifierModelBase | ChatModelBase | None = None,
+    classifier_model: ClassifierModelBase | ChatModelBase | RouterTelemetryWrapper | None = None,
 ) -> tuple[ChatModelBase, ModelRouterMiddleware]:
-    """Khởi tạo cặp model + ModelRouterMiddleware và đồng bộ `context_size = max_input_tokens`."""
+    """Khởi tạo cặp model + ModelRouterMiddleware và đồng bộ `context_size = max_input_tokens`.
+
+    Khi `compress_after=True`, tự động nâng `max_tokens` của `fast_model` tối thiểu lên `2048`
+    để tránh bẫy cắt cụt JSON `SummarySchema` khi `ModelRouterMiddleware` khôi phục `agent.model`.
+    """
+    effective_fast_max_tokens = max(fast_max_tokens, 2048) if compress_after else fast_max_tokens
     resolved_fast = fast_model or create_deepseek_model(
         model="deepseek-chat",
         temperature=0.0,
         thinking_enable=False,
-        max_tokens=800,
+        max_tokens=effective_fast_max_tokens,
     )
+    current_max_tokens = getattr(resolved_fast.parameters, "max_tokens", None)
+    if compress_after and current_max_tokens is not None and current_max_tokens < 2048:
+        resolved_fast.parameters.max_tokens = 2048
+
     resolved_deep = deep_model or create_deepseek_model(
         model="deepseek-reasoner",
         thinking_enable=True,
-        max_tokens=4096,
+        max_tokens=deep_max_tokens,
     )
     resolved_classifier = classifier_model or create_deepseek_model(
         model="deepseek-chat",
@@ -56,6 +69,9 @@ def build_router_middleware(
         thinking_enable=False,
         max_tokens=100,
     )
+    if not isinstance(resolved_classifier, (ClassifierModelBase, RouterTelemetryWrapper)):
+        resolved_classifier = RouterTelemetryWrapper(resolved_classifier)
+
     resolved_fast.context_size = max_input_tokens
     resolved_deep.context_size = max_input_tokens
     router = ModelRouterMiddleware(
@@ -79,6 +95,7 @@ def build_router_middleware(
 async def run_cli(args: argparse.Namespace) -> None:
     extra_middlewares = []
     default_model: ChatModelBase | None = None
+    router_mw: ModelRouterMiddleware | None = None
     if args.budget > 0:
         extra_middlewares.append(
             ReplyBudgetControlMiddleware(
@@ -90,6 +107,7 @@ async def run_cli(args: argparse.Namespace) -> None:
     if args.use_router:
         default_model, router_mw = build_router_middleware(
             max_input_tokens=args.max_input_tokens,
+            compress_after=bool(args.compress_after),
         )
         extra_middlewares.append(router_mw)
 
@@ -124,6 +142,9 @@ async def run_cli(args: argparse.Namespace) -> None:
     print(format_trace_markdown(summary, title="Travel Assistant v3 Trace"))
     print()
     print(cache_mw.format_markdown(title="DeepSeek Cache Metrics (on_model_call)"))
+    if router_mw is not None and isinstance(router_mw.classifier_model, RouterTelemetryWrapper):
+        print()
+        print(router_mw.classifier_model.format_markdown(title="Classifier Routing Overhead (Hidden LLM Calls)"))
 
 
 def main() -> None:

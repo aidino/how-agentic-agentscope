@@ -447,3 +447,194 @@ def test_cli_router_propagates_max_input_tokens() -> None:
     assert router._models["deep"] is deep
     assert router._models["fast"].context_size == 12_345
     assert router._models["deep"].context_size == 12_345
+
+
+async def test_read_offloaded_file_start_offset_and_invalid_inputs(tmp_path: Path) -> None:
+    """read_offloaded_file hỗ trợ start_offset tìm kết quả thứ 2, chặn null byte và bắt lỗi UTF-8."""
+    from chapter03.travel_assistant.context_middleware import build_read_offloaded_file_tool
+
+    offload_dir = tmp_path / "offload"
+    offload_dir.mkdir()
+    sample = offload_dir / "dup.txt"
+    filler = "x" * 1200
+    sample.write_text(f"Mục 1: MA-TRUNG-LAP alpha\n{filler}\nMục 2: MA-TRUNG-LAP beta\n", encoding="utf-8")
+
+    read_tool = build_read_offloaded_file_tool(offload_dir)
+    first_res = await read_tool(path="dup.txt", query="MA-TRUNG-LAP", max_chars=400)
+    first_payload = json.loads(first_res.content[0].text)
+    assert first_payload["ok"] is True
+    assert first_payload["found"] is True
+    assert "alpha" in first_payload["content"]
+    assert "beta" not in first_payload["content"]
+
+    second_res = await read_tool(
+        path="dup.txt",
+        query="MA-TRUNG-LAP",
+        start_offset=first_payload["next_search_offset"],
+        max_chars=400,
+    )
+    second_payload = json.loads(second_res.content[0].text)
+    assert second_payload["ok"] is True
+    assert second_payload["found"] is True
+    assert second_payload["match_offset"] > first_payload["match_offset"]
+    assert "beta" in second_payload["content"]
+
+    null_res = await read_tool(path="dup\x00.txt")
+    null_payload = json.loads(null_res.content[0].text)
+    assert null_payload["ok"] is False
+    assert null_payload["error_type"] == "invalid_path"
+
+    bad_utf8 = offload_dir / "bad_utf8.txt"
+    bad_utf8.write_bytes(b"\xff\xfe\x00\x80")
+    utf8_res = await read_tool(path="bad_utf8.txt")
+    utf8_payload = json.loads(utf8_res.content[0].text)
+    assert utf8_payload["ok"] is False
+    assert utf8_payload["error_type"] == "invalid_utf8"
+
+
+async def test_cli_router_compress_after_guards_fast_max_tokens(monkeypatch: Any) -> None:
+    """build_router_middleware và run_cli đảm bảo max_tokens >= 2048 cho fast model khi compress_after=True."""
+    import argparse
+    from types import SimpleNamespace
+
+    from agentscope.model import DeepSeekChatModel
+    from chapter03.travel_assistant import main as ch03_main
+
+    created: list[dict[str, Any]] = []
+
+    def _fake_create_deepseek_model(**kwargs: Any) -> _DummyChatModel:
+        created.append(dict(kwargs))
+        dummy = _DummyChatModel(model_name=str(kwargs.get("model", "deepseek-chat")))
+        dummy.parameters = DeepSeekChatModel.Parameters(
+            temperature=kwargs.get("temperature"),
+            thinking_enable=kwargs.get("thinking_enable"),
+            max_tokens=kwargs.get("max_tokens"),
+        )
+        return dummy
+
+    monkeypatch.setattr(ch03_main, "create_deepseek_model", _fake_create_deepseek_model)
+
+    # Mặc định không nén: fast=800, deep=6000
+    fast_no_cmp, _ = ch03_main.build_router_middleware(max_input_tokens=8000, compress_after=False)
+    assert fast_no_cmp.parameters.max_tokens == 800
+    assert created[1]["model"] == "deepseek-reasoner"
+    assert created[1]["max_tokens"] == 6000
+
+    # Khi compress_after=True: fast được nâng tối thiểu lên 2048
+    created.clear()
+    fast_cmp, _ = ch03_main.build_router_middleware(max_input_tokens=8000, compress_after=True)
+    assert fast_cmp.parameters.max_tokens >= 2048
+    assert created[0]["max_tokens"] >= 2048
+    assert created[1]["max_tokens"] == 6000
+
+    # Kể cả khi truyền tường minh fast_model có max_tokens=800
+    explicit_fast = _DummyChatModel(model_name="deepseek-chat")
+    explicit_fast.parameters = DeepSeekChatModel.Parameters(max_tokens=800)
+    explicit_deep = _DummyChatModel(model_name="deepseek-reasoner")
+    explicit_clf = _DummyChatModel(model_name="deepseek-chat")
+    guarded_fast, _ = ch03_main.build_router_middleware(
+        max_input_tokens=8000,
+        compress_after=True,
+        fast_model=explicit_fast,
+        deep_model=explicit_deep,
+        classifier_model=explicit_clf,
+    )
+    assert guarded_fast.parameters.max_tokens >= 2048
+
+    # Kiểm chứng wiring trong run_cli truyền compress_after=True
+    captured_router_kwargs: dict[str, Any] = {}
+    orig_build_router = ch03_main.build_router_middleware
+
+    def _spy_build_router(**kwargs: Any) -> Any:
+        captured_router_kwargs.update(kwargs)
+        return orig_build_router(**kwargs)
+
+    class _FakeAgent:
+        def __init__(self) -> None:
+            self.state = SimpleNamespace(context=[UserMsg(name="user", content="a")], summary="")
+            self.model = explicit_fast
+
+        async def compress_context(self, context_config: Any = None) -> None:
+            self.state.summary = "summary ok"
+
+    async def _fake_trace(agent: Any, msg: Any) -> Any:
+        return SimpleNamespace()
+
+    monkeypatch.setattr(ch03_main, "build_router_middleware", _spy_build_router)
+    monkeypatch.setattr(
+        ch03_main,
+        "build_context_agent",
+        lambda **kw: (_FakeAgent(), CacheMetricsMiddleware()),
+    )
+    monkeypatch.setattr(ch03_main, "collect_agent_trace", _fake_trace)
+    monkeypatch.setattr(ch03_main, "format_trace_markdown", lambda summary, title="": title)
+
+    args = argparse.Namespace(
+        prompt="test",
+        max_input_tokens=8000,
+        tool_result_limit=750,
+        offload_dir=str(DEFAULT_OFFLOAD_DIR),
+        budget=0,
+        use_router=True,
+        compress_after=True,
+    )
+    await ch03_main.run_cli(args)
+    assert captured_router_kwargs["compress_after"] is True
+
+
+async def test_router_telemetry_wrapper_records_classifier_overhead() -> None:
+    """RouterTelemetryWrapper ghi đủ số lần gọi, token và độ trễ của classifier bị bypass on_model_call."""
+    from agentscope.model import StructuredResponse
+    from chapter03.travel_assistant.context_middleware import RouterTelemetryWrapper
+
+    class _FakeClassifierChatModel(_DummyChatModel):
+        async def generate_structured_output(
+            self,
+            messages: list[Any],
+            structured_model: Any,
+            **kwargs: Any,
+        ) -> StructuredResponse:
+            return StructuredResponse(
+                content={"choice": "deep"},
+                usage=ChatUsage(
+                    input_tokens=150,
+                    output_tokens=12,
+                    cache_input_tokens=64,
+                    time=0.02,
+                ),
+            )
+
+    fast = _DummyChatModel(model_name="fast-chat")
+    deep = _DummyChatModel(model_name="deep-reasoner")
+    wrapped_clf = RouterTelemetryWrapper(_FakeClassifierChatModel(model_name="deepseek-chat"))
+    cache_mw = CacheMetricsMiddleware()
+    router = ModelRouterMiddleware(
+        classifier_model=wrapped_clf,
+        candidates=[
+            ChatModelCandidate(name="fast", model=fast, description="Câu hỏi đơn giản."),
+            ChatModelCandidate(name="deep", model=deep, description="Tối ưu lịch trình phức tạp."),
+        ],
+    )
+    agent = Agent(
+        name="RouterTelemetryTest",
+        system_prompt="System.",
+        model=fast,
+        middlewares=[router, cache_mw],
+        injection_config=InjectionConfig(inject_runtime_state=False),
+    )
+
+    await agent.reply(UserMsg(name="user", content="Tối ưu ngân sách 3 ngày"))
+    assert len(deep.calls) == 1
+    assert len(fast.calls) == 0
+    # CacheMetricsMiddleware chỉ thấy model trả lời chính, không thấy classifier
+    assert len(cache_mw.records) == 1
+    assert cache_mw.records[0].model == "deep-reasoner"
+    # RouterTelemetryWrapper ghi nhận đúng chi phí ẩn của classifier
+    assert wrapped_clf.total_calls == 1
+    assert wrapped_clf.total_input_tokens == 150
+    assert wrapped_clf.total_output_tokens == 12
+    assert wrapped_clf.total_cache_hit_tokens == 64
+    assert wrapped_clf.total_elapsed_s >= 0.0
+    md = wrapped_clf.format_markdown()
+    assert "Tổng (1 calls)" in md
+    assert "150" in md

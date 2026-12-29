@@ -19,7 +19,7 @@ Sau chương này, bạn sẽ sở hữu và giải phẫu tận gốc:
 
 - **`travel_assistant` v3** (`code/chapter03/travel_assistant/`) tích hợp `LocalWorkspace` làm `Offloader` gốc, `ContextConfig`, `read_offloaded_file` an toàn chống path traversal, `CacheMetricsMiddleware` đo **`prompt_cache_hit_tokens`** thật từ DeepSeek, `ReplyBudgetControlMiddleware` và `ModelRouterMiddleware`.
 - **4 bài thí nghiệm đối chiếu (`lab3_1`–`lab3_4`)** về Tokenization tiếng Việt vs tiếng Anh, Offload/Read-back & `compress_context()`, KV Cache & DeepSeek Prefix Cache, và định tuyến mô hình `deepseek-chat` ↔ `deepseek-reasoner`.
-- **8 kiểm thử offline (0 token)** và **3 kịch bản live DeepSeek** chạy thật (`11/11 PASS` trong 29,87 giây, 0 warning), kèm toàn bộ số liệu thực nghiệm thật ở Mục 5.
+- **12 kiểm thử offline (0 token)** và **3 kịch bản live DeepSeek** (tổng **15 bài kiểm thử**; lần chạy live gốc đạt `11/11 PASS` trong 29,87 giây trước khi bổ sung thêm 4 test offline bảo vệ router/offload/telemetry), kèm toàn bộ số liệu thực nghiệm thật ở Mục 5.
 
 ---
 
@@ -217,10 +217,10 @@ code/chapter03/outputs/offload/
 ### 4.2. Lệnh chạy kiểm thử & từng bài thí nghiệm
 
 ```bash
-# 1. Bộ kiểm thử offline (8 test, 0 token)
+# 1. Bộ kiểm thử offline (12 test, 0 token)
 uv run pytest code/chapter03/tests/test_ch03_offline.py -v
 
-# 2. Toàn bộ offline + 3 kịch bản live DeepSeek (11 test, ~30 giây)
+# 2. Toàn bộ offline + 3 kịch bản live DeepSeek (15 test)
 uv run pytest code/chapter03/tests/ -v -s
 
 # 3. Chạy từng lab (mặc định offline; thêm --live cho lab 3-2..3-4)
@@ -281,7 +281,7 @@ clamped_limit = max(200, min(int(max_chars), 4000))
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm thật
 
-Toàn bộ số liệu dưới đây được trích nguyên văn từ các lần chạy thực tế trên máy cục bộ (`uv run python -m chapter03.labs.*` và `uv run pytest code/chapter03/tests/ -v -s` đạt **`11 passed in 29.87s`**, 0 warning).
+Toàn bộ số liệu dưới đây được trích nguyên văn từ các lần chạy thực tế trên máy cục bộ (`uv run python -m chapter03.labs.*` và `uv run pytest code/chapter03/tests/ -v -s` đạt **`11 passed in 29.87s`**, 0 warning ở lần chạy live gốc; hiện đã bổ sung thêm 4 test offline lên **12 offline + 3 live = 15 test**).
 
 ### 5.1. Lab 3-1: Tokenization tiếng Việt vs tiếng Anh & định dạng JSON
 
@@ -401,7 +401,9 @@ Cũng chú ý cú sụt cache ở bước #4 (`59,1% → 31,9%`, chỉ còn `768
 
 `deepseek-reasoner` tự kiểm toán chính xác: `1.360.000 + 1.200.000 + 450.000 + 690.000 + 350.000 + 450.000 = 4.500.000 VND` (đúng quỹ dự phòng **450.000 VND = 10%**), sắp xếp điểm ngoài trời Ngày 2 xong trước 11:30 và rời trung tâm trước 16:00 Ngày 3.
 
-> **Bẫy đã gặp thật ở lần chạy đầu:** Với `max_tokens=2000`, `deepseek-reasoner` dùng trọn **2.000 token** vào `thinking_block_delta` và trả **`final_text=""`**! Tăng lên `max_tokens=6000` (trong `lab3_4_model_routing.py`; `4096` trong `main.py`) giải quyết triệt để.
+> **Bẫy đã gặp thật ở lần chạy đầu:** Với `max_tokens=2000`, `deepseek-reasoner` dùng trọn **2.000 token** vào `thinking_block_delta` và trả **`final_text=""`**! Tăng lên `max_tokens=6000` (đã thống nhất mặc định ở cả `lab3_4_model_routing.py` lẫn `main.py`) giải quyết triệt để.
+
+> **Chi phí ẩn của `classifier_model` không hiện trong Bảng 5.5:** `ModelRouterMiddleware._route()` gọi trực tiếp `self.classifier_model.generate_structured_output(...)`, nên **bỏ qua hook `on_model_call`** của `CacheMetricsMiddleware`. Nghĩa là các con số `Input=79`/`420` và `Latency=998,5 ms` ở Bảng 5.5 **chỉ đo model trả lời chính**, chưa tính 1 vòng gọi HTTP + token phụ của classifier. Để đo đúng chi phí định tuyến thật, hãy bọc `classifier_model` bằng **`RouterTelemetryWrapper`** (trong `context_middleware.py`, đã gắn sẵn ở `lab3_4_model_routing.py` và `main.py`). Với prompt ngắn/đơn giản, nếu độ trễ HTTP của LLM classifier ngang ngửa model `fast`, hãy thay bằng bộ phân loại luật cục bộ (`ClassifierModelBase` 0 token) hoặc model phân loại siêu nhẹ.
 
 ---
 
@@ -410,8 +412,9 @@ Cũng chú ý cú sụt cache ở bước #4 (`59,1% → 31,9%`, chỉ còn `768
 ### Checklist tối ưu chi phí & độ tin cậy
 - [ ] **Đặt phần tĩnh ở đầu, phần động ở cuối:** Giữ `system_prompt`, JSON Schema công cụ (đã sắp xếp cố định) và tài liệu tham chiếu ổn định; đẩy câu hỏi người dùng, timestamp và kết quả tool mới xuống cuối.
 - [ ] **Dùng `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`:** Tiết kiệm tới ~42–47% token JSON tiếng Việt so với `ensure_ascii=True` mặc định.
-- [ ] **Luôn đặt `offload_dir` vào thư mục tạm/workspace riêng (gitignored):** Chẳng hạn `outputs/offload/` hoặc volume cô lập theo `session_id`; bảo vệ công cụ đọc lại bằng `Path.resolve().is_relative_to(root)`.
-- [ ] **Chừa `max_tokens` đủ rộng cho tóm tắt nén & reasoning model:** Tối thiểu `>= 2048` cho `SummarySchema` (nếu không sẽ rơi âm thầm vào truncation fallback) và `>= 4096–6000` cho `deepseek-reasoner`.
+- [ ] **Luôn đặt `offload_dir` vào thư mục tạm/workspace riêng (gitignored):** Chẳng hạn `outputs/offload/`; trong **production đa người dùng (multi-tenant)**, cô lập theo phiên ở `offload_dir/sessions/<session_id>/` (kèm ACL và dọn vòng đời) vì `read_offloaded_file` chỉ khóa trong phạm vi `root` được cấp.
+- [ ] **Chừa `max_tokens` đủ rộng cho tóm tắt nén & reasoning model:** Tối thiểu `>= 2048` cho `SummarySchema` (nếu không sẽ rơi âm thầm vào truncation fallback — `build_router_middleware(..., compress_after=True)` đã tự ép `fast_model.parameters.max_tokens >= 2048` khi kết hợp `--use-router --compress-after`) và `>= 6000` cho `deepseek-reasoner`.
+- [ ] **Đo cả chi phí ẩn của bộ định tuyến:** Dùng `RouterTelemetryWrapper` quanh `classifier_model` (vì `_route()` bỏ qua `on_model_call`) để so sánh chi phí phân loại với phần tiết kiệm được; ưu tiên heuristic cục bộ cho câu hỏi rất ngắn để tránh thêm một round-trip HTTP.
 - [ ] **Đo lường bằng `usage` thật, không đoán theo độ dài chuỗi hoặc độ trễ:** Gắn `CacheMetricsMiddleware` (hoặc `TracingMiddleware` xuất OTel) để theo dõi `prompt_cache_hit_tokens` và `cache_miss_tokens` theo từng route model.
 - [ ] **Giữ `InjectionConfig.time_interval` hợp lý:** Dùng cơ chế tiêm `HintBlock` theo chu kỳ (mặc định 30 phút) thay vì ghép `datetime.now()` vào `system_prompt`.
 - [ ] **Phối hợp `ReplyBudgetControlMiddleware` cho tác vụ tự chủ dài:** Đặt `output_token_weight > input_token_weight` (phản ánh chênh lệch đơn giá) để Agent tự kết luận trước khi cháy chi phí.

@@ -15,7 +15,7 @@ import tiktoken
 from agentscope.agent import Agent, ContextConfig, InjectionConfig, ReActConfig
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.middleware import MiddlewareBase
-from agentscope.model import ChatModelBase, ChatResponse, ChatUsage
+from agentscope.model import ChatModelBase, ChatResponse, ChatUsage, StructuredResponse
 from agentscope.permission import (
     PermissionBehavior,
     PermissionContext,
@@ -249,6 +249,115 @@ class CacheMetricsMiddleware(MiddlewareBase):
         return result
 
 
+@dataclass
+class ClassifierCallMetric:
+    """Số liệu token và độ trễ của một lần gọi `classifier_model` trong `ModelRouterMiddleware`."""
+
+    call_index: int
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cache_input_tokens: int
+    elapsed_s: float
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class RouterTelemetryWrapper:
+    """Bọc `ChatModelBase` làm classifier để đo chi phí ẩn (bypass `on_model_call`) của `ModelRouterMiddleware`.
+
+    Lưu ý: Chỉ bọc `ChatModelBase` (nhánh `generate_structured_output`); với `ClassifierModelBase`
+    thuần nội bộ (0 token), `ModelRouterMiddleware._route` kiểm tra `isinstance(..., ClassifierModelBase)`.
+    """
+
+    def __init__(self, model: ChatModelBase) -> None:
+        self._model = model
+        self.model = str(getattr(model, "model", model or "unknown"))
+        self.records: list[ClassifierCallMetric] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._model, name)
+
+    def reset(self) -> None:
+        """Xóa lịch sử gọi classifier đã ghi."""
+        self.records.clear()
+
+    @property
+    def total_calls(self) -> int:
+        return len(self.records)
+
+    @property
+    def total_input_tokens(self) -> int:
+        return sum(r.input_tokens for r in self.records)
+
+    @property
+    def total_output_tokens(self) -> int:
+        return sum(r.output_tokens for r in self.records)
+
+    @property
+    def total_cache_hit_tokens(self) -> int:
+        return sum(r.cache_input_tokens for r in self.records)
+
+    @property
+    def total_elapsed_s(self) -> float:
+        return sum(r.elapsed_s for r in self.records)
+
+    async def generate_structured_output(
+        self,
+        messages: list[Any],
+        structured_model: Any,
+        **kwargs: Any,
+    ) -> StructuredResponse:
+        t0 = time.perf_counter()
+        usage: ChatUsage | None = None
+        error_msg: str | None = None
+        try:
+            res = await self._model.generate_structured_output(
+                messages=messages,
+                structured_model=structured_model,
+                **kwargs,
+            )
+            usage = getattr(res, "usage", None)
+            return res
+        except Exception as exc:
+            error_msg = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            self.records.append(
+                ClassifierCallMetric(
+                    call_index=len(self.records) + 1,
+                    model=self.model,
+                    input_tokens=int(usage.input_tokens) if usage else 0,
+                    output_tokens=int(usage.output_tokens) if usage else 0,
+                    cache_input_tokens=int(usage.cache_input_tokens or 0) if usage else 0,
+                    elapsed_s=round(time.perf_counter() - t0, 4),
+                    error=error_msg,
+                )
+            )
+
+    def format_markdown(self, title: str = "Classifier Routing Overhead") -> str:
+        """Xuất bảng Markdown tóm tắt token & độ trễ của các lần gọi classifier."""
+        lines = [
+            f"### {title}",
+            "",
+            "| # | Classifier Model | Input | Output | Cache Hit | Thời gian | Lỗi |",
+            "| ---: | --- | ---: | ---: | ---: | ---: | --- |",
+        ]
+        for r in self.records:
+            lines.append(
+                f"| {r.call_index} | `{r.model}` | {r.input_tokens} | {r.output_tokens} | "
+                f"{r.cache_input_tokens} | {r.elapsed_s * 1000:.0f} ms | {r.error or '—'} |"
+            )
+        lines.append(
+            f"| **Tổng ({self.total_calls} calls)** | — | **{self.total_input_tokens}** | "
+            f"**{self.total_output_tokens}** | **{self.total_cache_hit_tokens}** | "
+            f"**{self.total_elapsed_s * 1000:.0f} ms** | — |"
+        )
+        return "\n".join(lines)
+
+
 def _json_chunk(payload: dict[str, Any], *, is_error: bool = False) -> ToolChunk:
     return ToolChunk(
         content=[TextBlock(text=json.dumps(payload, ensure_ascii=False))],
@@ -295,6 +404,7 @@ def build_read_offloaded_file_tool(offload_dir: Path) -> FunctionTool:
         offset: int = 0,
         max_chars: int = 2000,
         query: str | None = None,
+        start_offset: int = 0,
     ) -> ToolChunk:
         """Đọc lại nội dung đã offload trong thư mục offload theo `offset` hoặc từ khóa `query`.
 
@@ -303,9 +413,29 @@ def build_read_offloaded_file_tool(offload_dir: Path) -> FunctionTool:
             offset: Vị trí ký tự bắt đầu đọc khi không truyền `query`.
             max_chars: Số ký tự tối đa trả về mỗi lần đọc (tối đa 4000).
             query: Từ khóa hoặc mã cần tìm (ví dụ 'dalat-p10-42', 'DOC-SACH-3N2D').
+            start_offset: Vị trí ký tự bắt đầu tìm `query` (dùng `next_search_offset` để nhảy sang kết quả tiếp theo).
         """
-        raw_path = Path(path)
-        candidate = raw_path.resolve() if raw_path.is_absolute() else (root / raw_path).resolve()
+        if "\x00" in path:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error_type": "invalid_path",
+                    "message": "Đường dẫn chứa ký tự null byte không hợp lệ.",
+                },
+                is_error=True,
+            )
+        try:
+            raw_path = Path(path)
+            candidate = raw_path.resolve() if raw_path.is_absolute() else (root / raw_path).resolve()
+        except ValueError:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error_type": "invalid_path",
+                    "message": "Đường dẫn không hợp lệ.",
+                },
+                is_error=True,
+            )
         if not candidate.is_relative_to(root):
             return _json_chunk(
                 {
@@ -325,18 +455,30 @@ def build_read_offloaded_file_tool(offload_dir: Path) -> FunctionTool:
                 is_error=True,
             )
 
-        text = candidate.read_text(encoding="utf-8")
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error_type": "invalid_utf8",
+                    "message": f"Không thể giải mã UTF-8 từ tệp offload: {candidate.name}",
+                },
+                is_error=True,
+            )
         clamped_limit = max(200, min(int(max_chars), 4000))
 
         if query:
             needle = query.casefold()
-            pos = text.casefold().find(needle)
+            search_start = max(0, min(int(start_offset), len(text)))
+            pos = text.casefold().find(needle, search_start)
             if pos < 0:
                 return _json_chunk(
                     {
                         "ok": True,
                         "path": str(candidate),
                         "query": query,
+                        "search_start_offset": search_start,
                         "found": False,
                         "total_chars": len(text),
                         "content": "",
@@ -350,8 +492,10 @@ def build_read_offloaded_file_tool(offload_dir: Path) -> FunctionTool:
                     "ok": True,
                     "path": str(candidate),
                     "query": query,
+                    "search_start_offset": search_start,
                     "found": True,
                     "match_offset": pos,
+                    "next_search_offset": pos + len(needle),
                     "start": start,
                     "end": end,
                     "total_chars": len(text),
@@ -425,7 +569,7 @@ def build_context_agent(
     )
 
     engine = PermissionEngine(PermissionContext(mode=PermissionMode.DEFAULT))
-    for tool_name in ("load_hotel_catalog", "read_offloaded_file", "CompressContext"):
+    for tool_name in ("load_hotel_catalog", "read_offloaded_file"):
         engine.add_rule(
             PermissionRule(
                 tool_name=tool_name,

@@ -13,7 +13,10 @@ from agentscope.message import TextBlock, UserMsg
 from agentscope.middleware import ChatModelCandidate, ModelRouterMiddleware
 from agentscope.model import ChatModelBase, ChatResponse, ChatUsage, FinishedReason
 
-from chapter03.travel_assistant.context_middleware import CacheMetricsMiddleware
+from chapter03.travel_assistant.context_middleware import (
+    CacheMetricsMiddleware,
+    RouterTelemetryWrapper,
+)
 from shared.config import create_deepseek_model
 from shared.trace_view import collect_agent_trace, format_trace_markdown
 
@@ -108,11 +111,13 @@ async def run_live() -> dict[str, Any]:
         thinking_enable=True,
         max_tokens=6000,
     )
-    classifier = create_deepseek_model(
-        model="deepseek-chat",
-        temperature=0.0,
-        thinking_enable=False,
-        max_tokens=100,
+    classifier = RouterTelemetryWrapper(
+        create_deepseek_model(
+            model="deepseek-chat",
+            temperature=0.0,
+            thinking_enable=False,
+            max_tokens=100,
+        )
     )
     cache_mw = CacheMetricsMiddleware()
     router = ModelRouterMiddleware(
@@ -161,10 +166,13 @@ async def run_live() -> dict[str, Any]:
     print(format_trace_markdown(s_complex, title="Live Router — Bài toán tối ưu phức tạp"))
     print()
     print(cache_mw.format_markdown(title="Cache & Model Routing Metrics"))
+    print()
+    print(classifier.format_markdown(title="Classifier Routing Overhead (Hidden LLM Calls)"))
     return {
         "simple_summary": s_simple,
         "complex_summary": s_complex,
         "records": cache_mw.records,
+        "classifier_records": classifier.records,
     }
 
 
