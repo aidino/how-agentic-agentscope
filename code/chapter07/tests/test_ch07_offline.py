@@ -348,3 +348,128 @@ async def test_scoped_permission_context_and_default_outputs_path(tmp_path: Path
     assert (await scoped_engine.check_permission(prog_tools["run_checker_tests"], {})).behavior == PermissionBehavior.ALLOW
     assert (await scoped_engine.check_permission(other_tool, {})).behavior == PermissionBehavior.ASK
     assert ToolResultState.SUCCESS is not None
+
+
+def test_prepare_buggy_checker_creates_missing_output_dir(tmp_path: Path) -> None:
+    """`prepare_buggy_checker()` phải tự tạo thư mục đầu ra chưa tồn tại trên bản checkout sạch."""
+    from chapter07.evolution.main import prepare_buggy_checker
+    from chapter07.evolution.program_evolver import BUGGY_CHECKER_CODE
+
+    fresh_dir = tmp_path / "clean_checkout" / "outputs" / "program_evolution"
+    assert not fresh_dir.exists()
+    target = prepare_buggy_checker(fresh_dir)
+    assert target.is_file()
+    assert target.parent == fresh_dir
+    assert target.read_text(encoding="utf-8") == BUGGY_CHECKER_CODE
+
+
+@pytest.mark.asyncio
+async def test_reme_helpers_always_close_middleware(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`record_lesson_to_reme` và `recall_lessons_from_reme` luôn gọi `await mw.close()`, kể cả khi lỗi."""
+    from chapter07.evolution import skill_evolver
+
+    events: list[str] = []
+
+    class _SpyMiddleware:
+        async def close(self) -> None:
+            events.append("close")
+
+    def _make_mw(**kwargs):  # type: ignore[no-untyped-def]
+        events.append("create")
+        return _SpyMiddleware()
+
+    async def _ok_write(mw, **kwargs):  # type: ignore[no-untyped-def]
+        events.append("write")
+        return {"ok": True}
+
+    async def _fail_search(mw, query, **kwargs):  # type: ignore[no-untyped-def]
+        events.append("search")
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(skill_evolver, "create_reme_middleware", _make_mw)
+    monkeypatch.setattr(skill_evolver, "write_reme_daily_card", _ok_write)
+    monkeypatch.setattr(skill_evolver, "search_reme_memories", _fail_search)
+
+    res = await skill_evolver.record_lesson_to_reme(
+        tmp_path / "reme",
+        name="lesson-1",
+        description="desc",
+        session_id="s1",
+        content="body",
+        date="2026-12-29",
+        use_local_embedding=False,
+    )
+    assert res == {"ok": True}
+    assert events == ["create", "write", "close"]
+
+    events.clear()
+    with pytest.raises(RuntimeError, match="boom"):
+        await skill_evolver.recall_lessons_from_reme(
+            "query",
+            workspace_dir=tmp_path / "reme",
+            use_local_embedding=False,
+        )
+    assert events == ["create", "search", "close"]
+
+
+@pytest.mark.asyncio
+async def test_openjudge_model_env_path_and_reflector_prompt_hygiene(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`create_openjudge_deepseek_model` phải tôn trọng `DEEPSEEK_MODEL` từ `env_path`; reflector không lộ luật ẩn."""
+    from openjudge.models import openai_chat_model
+
+    from chapter07.evolution.program_evolver import create_openjudge_deepseek_model
+    from chapter07.evolution.skill_evolver import evolve_skill_from_failure
+
+    env_file = tmp_path / "custom.env"
+    env_file.write_text(
+        "DEEPSEEK_API_KEY=sk-test-local-only\n"
+        "DEEPSEEK_MODEL=deepseek-custom-env\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-os-env")
+
+    captured: dict[str, object] = {}
+
+    class _DummyOpenAIModel:
+        def __init__(self, **kwargs) -> None:  # type: ignore[no-untyped-def]
+            captured.update(kwargs)
+
+    monkeypatch.setattr(openai_chat_model, "OpenAIChatModel", _DummyOpenAIModel)
+
+    create_openjudge_deepseek_model(env_path=env_file)
+    assert captured["model"] == "deepseek-custom-env"
+
+    # Reflector prompt phải dựa trên nguyên lý + bằng chứng từ trace, KHÔNG hard-code luật ẩn.
+    seen_prompts: list[str] = []
+
+    class _CaptureModel:
+        async def __call__(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+            seen_prompts.append(messages[0].get_text_content())
+            return ChatResponse(
+                content=[
+                    TextBlock(
+                        text=(
+                            "---\n"
+                            "name: mini-town-planner\n"
+                            "description: Chỉ rút ra từ trace.\n"
+                            "---\n\n"
+                            "# Quy trình\n\n"
+                            "Đọc lỗi thực tế trước khi gửi lại.\n"
+                        )
+                    )
+                ],
+                is_last=True,
+            )
+
+    out_md = tmp_path / "skills" / "mini-town-planner" / "SKILL.md"
+    await evolve_skill_from_failure(
+        _make_sample_trace(final_text="Thiếu trường xác nhận."),
+        out_md,
+        model=_CaptureModel(),  # type: ignore[arg-type]
+    )
+    prompt_text = seen_prompts[0]
+    for spoiler in ("overhead_w", "scope: library", "== power_limit_w", "unit_power_w.lantern", "max_speakers"):
+        assert spoiler not in prompt_text, f"Reflector prompt không được hard-code '{spoiler}'"

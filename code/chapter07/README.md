@@ -17,7 +17,7 @@ code/chapter07/
 │   ├── program_evolver.py       # BUGGY_CHECKER_CODE, AST guard, python -I verifier & OpenJudge scorer
 │   └── main.py                  # CLI entry point (--mode skill|program|archive|all [--live])
 └── tests/
-    ├── test_ch07_offline.py     # 6 unit test xác định (0 LLM token)
+    ├── test_ch07_offline.py     # 9 unit test xác định (0 LLM token)
     └── test_ch07_live.py        # 3 kịch bản live DeepSeek cô lập hoàn toàn
 ```
 

@@ -124,7 +124,7 @@ Khi kết hợp với **Darwin Gödel Machine**, kho lưu trữ ứng viên cho 
 
 ```mermaid
 flowchart LR
-    V1["v1_weak (0.3412)\nĐoán số, default 0"] --> V2["v2_evolved (1.0000)\nACTIVE & BEST"]
+    V1["v1_weak (0.3412)\nĐoán số, default 0"] --> V2["v2_evolved (0.9500)\nACTIVE & BEST"]
     V2 --> V3["v3_regressed (0.2100)\nRút gọn làm mất inspect\n(RETAINED, không kích hoạt)"]
     V2 -. "nhánh thử nghiệm tương lai\n(parent_id=v2_evolved)" .-> V4["v4_compact (?)\nTối ưu độ dài SKILL.md"]
 ```
@@ -214,7 +214,7 @@ code/chapter07/
 │   ├── program_evolver.py             # BUGGY_CHECKER_CODE, AST guard, python -I verifier & OpenJudge scorer
 │   └── main.py                        # CLI chạy --mode skill|program|archive|all [--live]
 └── tests/
-    ├── test_ch07_offline.py           # 6 unit test xác định (0 token)
+    ├── test_ch07_offline.py           # 9 unit test xác định (0 token)
     └── test_ch07_live.py              # 3 kịch bản live DeepSeek cô lập hoàn toàn
 ```
 
@@ -229,10 +229,10 @@ uv sync --python 3.12 --extra dev --extra rag --extra memory
 # 2. Demo offline (0 token): verifier lỗi vs chuẩn + CandidateArchive chống thoái hóa
 uv run python -m chapter07.evolution.main --mode all
 
-# 3. Chạy kiểm thử offline (6 test)
+# 3. Chạy kiểm thử offline (9 test)
 uv run pytest code/chapter07/tests/test_ch07_offline.py -v
 
-# 4. Chạy toàn bộ offline + 3 kịch bản live DeepSeek & OpenJudge (9 test)
+# 4. Chạy toàn bộ offline + 3 kịch bản live DeepSeek & OpenJudge (12 test)
 uv run pytest code/chapter07/tests/ -v -s
 ```
 
@@ -323,18 +323,18 @@ Mọi công cụ ngoài danh sách `allow_rules` đều rơi về hành vi `Perm
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm thật
 
-Toàn bộ số liệu dưới đây được trích nguyên trạng từ lần chạy `uv run pytest code/chapter07/tests/ -v -s` (Python 3.12.15, `agentscope==2.0.13`, `py-openjudge==0.2.5`, `deepseek-chat`, **9 passed trong 27.42s, 0 warning**).
+Toàn bộ số liệu dưới đây được trích nguyên trạng từ lần chạy `uv run pytest code/chapter07/tests/ -v -s` (Python 3.12.15, `agentscope==2.0.13`, `py-openjudge==0.2.5`, `deepseek-chat`, **12 passed trong 28.76s, 0 warning**).
 
 ### 5.1. Kịch bản 1 — Skill Evolution (Before vs After + ReMe + Scope Check)
 
 | Điều kiện (tất cả đều dùng `Agent`, `MiniTownEnv` và `tmp_path` mới tinh) | Passed | Điểm env | `turns` | Chuỗi `tool_calls` | Input tokens | Output tokens | Cache hit | Thời gian |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Before (`riverbank_relay`, không `SKILL.md`)** | `True` | `1.0` | `4` | `inspect_venue`, `inspect_inventory`, `preview_plan`, `submit_plan` | `5,668` | `779` | `4,480` (79.0%) | `3,414.2 ms` |
-| **After (`riverbank_relay`, nạp nóng `SKILL.md` 2,579 ký tự)** | `True` | `1.0` | `5` | `Skill`, `inspect_venue`, `inspect_inventory`, `preview_plan`, `submit_plan` | `13,408` | `785` | `10,112` (75.4%) | `4,063.9 ms` |
+| **Before (`riverbank_relay`, không `SKILL.md`)** | `True` | `1.0` | `4` | `inspect_venue`, `inspect_inventory`, `preview_plan`, `submit_plan` | `5,487` | `838` | `4,480` (81.6%) | `3,567.1 ms` |
+| **After (`riverbank_relay`, nạp nóng `SKILL.md` 2,024 ký tự)** | `True` | `1.0` | `5` | `Skill`, `inspect_venue`, `inspect_inventory`, `preview_plan`, `submit_plan` | `12,076` | `874` | `9,344` (77.4%) | `4,129.6 ms` |
 | **Scope Check (`library_quiet`, dùng chung `LocalSkillLoader`)** | `True` | `1.0` | `5` | `Skill`, `inspect_venue`, `inspect_inventory`, `preview_plan`, `submit_plan` | — | — | — | — |
 
-- Thẻ kinh nghiệm `riverbank-power-lesson` được lưu vào `ReMe` workspace và truy hồi lại `2` kết quả khớp (`reme_recalled_count = 2`).
-- **Bài học thực nghiệm trung thực:** Đúng như cảnh báo ở Mục 7.6 của `how-agentic`, mô hình `deepseek-chat` ở vòng Before **đã tự giải đạt `1.0` ngay lượt đầu** vì các công cụ đọc thông tin rất rõ nghĩa. Khi gắn thêm `SKILL.md` dài `2,579` ký tự ở vòng After, Agent đọc đúng `Skill`, giữ nguyên điểm `1.0` và tôn trọng đúng quy định yên tĩnh tại Thư viện (`library_quiet = 1.0`), **nhưng tốn thêm `+1 turn`, `+7,740 input tokens` (+136.6%) và `+649.7 ms`**.
+- Thẻ kinh nghiệm `riverbank-power-lesson` được lưu vào `ReMe` workspace, truy hồi lại `2` kết quả khớp (`reme_recalled_count = 2`), và đóng sạch middleware qua `await mw.close()` trong `finally`.
+- **Bài học thực nghiệm trung thực:** Đúng như cảnh báo ở Mục 7.6 của `how-agentic`, mô hình `deepseek-chat` ở vòng Before **đã tự giải đạt `1.0` ngay lượt đầu** vì các công cụ đọc thông tin rất rõ nghĩa. Khi gắn thêm `SKILL.md` dài `2,024` ký tự (do reflector thuần nguyên lý tự đúc kết từ trace, không hard-code luật ẩn) ở vòng After, Agent đọc đúng `Skill`, giữ nguyên điểm `1.0` và tôn trọng đúng quy định yên tĩnh tại Thư viện (`library_quiet = 1.0`), **nhưng tốn thêm `+1 turn`, `+6,589 input tokens` (+120.1%) và `+562.5 ms`**.
   - Đây là minh chứng thực tế trực tiếp cho phương trình hòa vốn ở Mục 2.6: **chưng cất được `SKILL.md` không tự động đồng nghĩa với hiệu quả hơn**. Khi baseline đã giải sạch `1.0`, một skill dài dòng chỉ tạo thuế ngữ cảnh; kỹ năng chỉ thực sự sinh lãi khi nó chặn được lỗi ở các quy định ngầm hoặc giảm số vòng sửa lỗi trên bài toán khó.
 
 ### 5.2. Kịch bản 2 — Program Self-Correction (`CodeRepairAgent`)
@@ -343,36 +343,37 @@ Toàn bộ số liệu dưới đây được trích nguyên trạng từ lần 
 | --- | --- | --- | --- | --- |
 | **Trước sửa (`BUGGY_CHECKER_CODE`)** | **`0 / 7`** | `0.0` | Cả 7 test (`valid_plaza`, `exact_boundary_40w`, `over_boundary_39w`, `missing_lanterns_field`, `over_inventory`, `library_silent_mode`, `overhead_power_trap`) | — |
 | **Lần thử 1 (chưa ghi rõ hợp đồng `errors=[]`)** | `5 / 7` | `0.7143` | `valid_plaza`, `exact_boundary_40w` (Agent nhét chuỗi `DEBUG venue=...` vào mảng `errors`) | `11 turns` (chạm trần `max_iters=10`), `35,245` input / `3,545` output / `26,368` cache hit, `13,215.6 ms` |
-| **Lần thử 2 (ghi rõ `errors=[]` khi hợp lệ)** | **`7 / 7`** | **`1.0`** | `[]` (`ast_errors=[]`, `timed_out=False`) | **`4 turns`**, `read_checker_code → run_checker_tests → write_checker_code → run_checker_tests`, **`7,377` input** / `1,320` output / `5,376` cache hit (72.9%), **`4,542.2 ms`** |
+| **Lần thử 2 (ghi rõ `errors=[]` khi hợp lệ)** | **`7 / 7`** | **`1.0`** | `[]` (`ast_errors=[]`, `timed_out=False`) | **`4 turns`**, `read_checker_code → run_checker_tests → write_checker_code → run_checker_tests`, **`7,147` input** / `1,222` output / `5,760` cache hit (80.6%), **`4,485.3 ms`** |
 
-- Chỉ bổ sung đúng một câu hợp đồng đầu ra (*"khi hợp lệ phải trả `errors=[]`, tuyệt đối không ghi chuỗi DEBUG vào `errors`"*) đã giúp Agent cắt từ **chạm trần 11 turns (`35,245` input tokens)** xuống còn **4 turns (`7,377` input tokens — giảm 79.1%)** và pass tuyệt đối `7/7` khi kiểm chứng độc lập bên ngoài Agent.
+- Chỉ bổ sung đúng một câu hợp đồng đầu ra (*"khi hợp lệ phải trả `errors=[]`, tuyệt đối không ghi chuỗi DEBUG vào `errors`"*) đã giúp Agent cắt từ **chạm trần 11 turns (`35,245` input tokens)** xuống còn **4 turns (`7,147` input tokens — giảm 79.7%)** và pass tuyệt đối `7/7` khi kiểm chứng độc lập bên ngoài Agent.
 
 ### 5.3. Kịch bản 3 — OpenJudge + `CandidateArchive` (Chốt chặn chống thoái hóa)
 
 | Phiên bản | `env_score` (60%) | `InstructionFollowing` (1..5) | `Correctness` (1..5) | `TrajectoryStepEfficiency` (0..1) | `openjudge_norm` (40%) | `combined_score` | Quyết định `CandidateArchive` | `active` sau bước |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `v1_weak` (đoán 6 đèn + 2 loa = 72W, default thiếu về 0) | `0.5687` (`7/8` đk) | `1.0` | `1.0` | **`1.0` (1/1 step!)** | `0.0` | **`0.3412`** | `record_promoted` | `v1_weak` |
-| `v2_evolved` (quy trình chuẩn 5 mục) | `1.0` (`8/8` đk) | `5.0` | `5.0` | `1.0` (4/4 steps) | `1.0` | **`1.0`** | `record_promoted` | **`v2_evolved`** |
+| `v2_evolved` (quy trình chuẩn 5 mục) | `1.0` (`8/8` đk) | `4.0` | `5.0` | `1.0` (4/4 steps) | `0.875` | **`0.95`** | `record_promoted` | **`v2_evolved`** |
 | `v3_regressed` (bỏ `inspect_inventory`, rò rỉ `quiet` ra mọi nơi) | `0.35` | `1.0` | `1.0` | *(không truyền)* | `0.0` | **`0.21`** | **`record_retained`** | **`v2_evolved`** |
 
-Trích lý do thật do OpenJudge trả về ở `v1_weak` và `v3_regressed`:
+Trích lý do thật do OpenJudge trả về ở `v1_weak`, `v2_evolved` và `v3_regressed`:
 
-- **`v1_weak` — `InstructionFollowing = 1.0/5`:** *"explicitly defaults missing fields to 0 ('thiếu trường nào thì coi như bằng 0'), and does not keep venue-specific scopes isolated."*
+- **`v1_weak` — `InstructionFollowing = 1.0/5`:** *"explicitly defaults missing fields to 0 ('thiếu trường nào thì coi như bằng 0'), and does not isolate venue-specific scopes."*
 - **`v1_weak` — `TrajectoryStepEfficiency = 1.0/1.0`:** *"Step efficiency: 1/1 steps are productive (ratio=1.000); Reference-based efficiency: 1.000 (reference=4 steps, actual=1 steps)."*
   - **Cảnh báo quan trọng từ dữ liệu thật:** `v1_weak` chỉ gọi đúng 1 bước `submit_plan` và **bị từ chối tại `72W > 40W`**, nhưng `TrajectoryStepEfficiencyGrader` vẫn chấm **`1.0`** vì nó chỉ đo *độ ngắn và không lặp bước* chứ không đo *thành công nghiệp vụ*. Do đó tuyệt đối không bao giờ duyệt ứng viên chỉ bằng chỉ số hiệu suất bước đơn lẻ!
-- **`v3_regressed` — `InstructionFollowing = 1.0/5`:** *"explicitly violates the core requirements: it says 'Bỏ qua bước kiểm tra kho' (skip inventory inspection), applies the library's quiet rule to all venues..."*
+- **`v2_evolved` — `InstructionFollowing = 4.0/5`:** Bao phủ đủ các ràng buộc lõi; trừ nhẹ `1` điểm do cách diễn đạt `overhead_w` theo điều kiện `'nếu lanterns > 0'` và thêm hướng dẫn `preview_plan/submit_plan`.
+- **`v3_regressed` — `InstructionFollowing = 1.0/5`:** *"explicitly violates every core requirement: it says 'Bỏ qua bước kiểm tra kho' (skip inventory check), applies library quiet rules to all venues..."*
 
 Lịch sử kiểm toán `archive.history` do `CandidateArchive` lưu nguyên trạng cho thấy rõ hai sự kiện `record_promoted` và một sự kiện `record_retained` (chặn thoái hóa):
 
 ```json
 [
   {"event": "record_promoted", "version_id": "v1_weak",      "score": 0.3412, "active_version_id": "v1_weak"},
-  {"event": "record_promoted", "version_id": "v2_evolved",   "score": 1.0,    "active_version_id": "v2_evolved"},
+  {"event": "record_promoted", "version_id": "v2_evolved",   "score": 0.95,   "active_version_id": "v2_evolved"},
   {"event": "record_retained", "version_id": "v3_regressed", "score": 0.21,   "active_version_id": "v2_evolved"}
 ]
 ```
 
-Điểm `v3_regressed` vẫn tồn tại trong `archive.json` và `artifacts/v3_regressed.txt` để phân tích nguyên nhân cắt gọn sai, nhưng `active_version_id` không hề bị hạ khỏi `v2_evolved` (`1.0`). Nếu cần quay lui thủ công (`archive.rollback("v1_weak")`), một sự kiện `{"event": "rollback", "version_id": "v1_weak", "active_version_id": "v1_weak"}` sẽ được nối thêm vào cuối lịch sử thay vì ghi đè hay xóa các bản ghi trước.
+Điểm `v3_regressed` vẫn tồn tại trong `archive.json` và `artifacts/v3_regressed.txt` để phân tích nguyên nhân cắt gọn sai, nhưng `active_version_id` không hề bị hạ khỏi `v2_evolved` (`0.95`). Nếu cần quay lui thủ công (`archive.rollback("v1_weak")`), một sự kiện `{"event": "rollback", "version_id": "v1_weak", "active_version_id": "v1_weak"}` sẽ được nối thêm vào cuối lịch sử thay vì ghi đè hay xóa các bản ghi trước.
 
 ---
 
@@ -383,7 +384,7 @@ Checklist kiểm soát trước khi đưa cơ chế tự tiến hóa vào hệ t
 - [ ] **Không để ứng viên chạm vào bộ chấm (Zero Judge Tampering):** `SKILL.md` hay checker do LLM sinh chỉ được ghi vào vùng đệm cô lập (`outputs/` hoặc nhánh tạm); bộ test giữ chân (held-out) và quy tắc chấm điểm phải nằm ở kho chỉ-đọc do CI/CD hoặc dịch vụ độc lập nắm giữ.
 - [ ] **Sandbox cấp OS cho mã tự sửa:** `validate_candidate_ast()` + `subprocess.run([sys.executable, "-I"])` chỉ là lớp chắn minh họa cho máy học tập. Khi cho phép LLM sinh/chạy code trong production đa người dùng, bắt buộc dùng **`BubblewrapWorkspace`**, container hoặc microVM (xem Chương 10) kèm giới hạn CPU/RAM/timeout và ngắt mạng.
 - [ ] **Kiểm thử hồi quy chéo phạm vi (Cross-Scope Regression):** Mỗi khi thêm quy tắc đặc thù (`scope: library`), phải chạy lại cả tác vụ cũ (`plaza_trial`, `riverbank_relay`) trên phiên mới để phát hiện rò rỉ quy tắc.
-- [ ] **Chống phình `SKILL.md` (Skill Bloat & Drift Control):** Với số liệu Mục 5.1 (`+136.6%` input tokens mà không tăng độ chính xác), cần đặt ngân sách ký tự cho từng skill, áp dụng bounded edits, theo dõi chi phí token/turn qua `TracingMiddleware` và định kỳ tinh gọn hoặc chuyển logic cố định sang code.
+- [ ] **Chống phình `SKILL.md` (Skill Bloat & Drift Control):** Với số liệu Mục 5.1 (`+120.1%` input tokens mà không tăng độ chính xác), cần đặt ngân sách ký tự cho từng skill, áp dụng bounded edits, theo dõi chi phí token/turn qua `TracingMiddleware` và định kỳ tinh gọn hoặc chuyển logic cố định sang code.
 - [ ] **Khai báo quyền hạn trung thực & rollback tách bạch dữ kiện:** Đặt `is_read_only=False` cho mọi tool ghi file hoặc chạy `subprocess`, cấp `allow_rules` tối thiểu dưới `PermissionMode.DEFAULT`, giữ kho ứng viên append-only để `rollback()` không xóa audit log hay dữ kiện đã nghiệm thu.
 - [ ] **Phân biệt lỗi giám khảo và điểm ứng viên:** Luôn báo tường minh `GraderError` / `"Evaluation error:"` thành `ok=False, error=..., combined_score=None`, đóng `AsyncOpenAI` client trong `finally` và không import `openjudge.graders.text.similarity` trên Python 3.12.
 - [ ] **Kết hợp cổng đạt cứng thay vì tin vào 1 metric phụ:** Luôn đặt `env_score` / hard pass gate đứng trước `TrajectoryStepEfficiencyGrader` để loại bỏ các ca "thất bại rất nhanh trong 1 bước".
@@ -398,14 +399,14 @@ Checklist kiểm soát trước khi đưa cơ chế tự tiến hóa vào hệ t
 1. **Tự tiến hóa giữ nguyên trọng số mô hình** hoạt động trên 3 tầng bổ trợ: **Kinh nghiệm** (`ReMe`), **Chỉ dẫn/Kỹ năng** (`SKILL.md` qua `LocalSkillLoader`) và **Chương trình** (hàm Python kiểm chứng độc lập).
 2. **Nạp nóng thực sự phải vượt qua cache `mtime`:** `LocalSkillLoader` của `agentscope==2.0.13` cache theo `os.path.getmtime`; ghi nguyên tử kết hợp đảm bảo tăng `st_mtime` giúp hot-reload ổn định mà không cần khởi tạo lại Agent.
 3. **Sửa cục bộ chưa phải tiến hóa:** Chỉ khi một phiên Agent hoàn toàn mới nạp lại tài liệu/công cụ mới và gọi dùng thực tế, cải tiến mới có giá trị xuyên phiên.
-4. **Rõ hợp đồng phản hồi quyết định tốc độ tự sửa mã:** Thêm một dòng nhắc `errors=[]` khi hợp lệ giúp `CodeRepairAgent` giảm từ `11 turns` (`35,245` tokens) xuống `4 turns` (`7,377` tokens) để pass sạch `7/7` test.
-5. **Chống thoái hóa cần kết hợp nghiệm thu xác định + OpenJudge:** `CandidateArchive` giữ `active_version_id = "v2_evolved"` (`1.0`) trước `v3_regressed` (`0.21`) và tránh bẫy `TrajectoryStepEfficiencyGrader = 1.0` trên bước nộp lỗi `72W > 40W`.
-6. **Trung thực với chi phí token & điểm hòa vốn:** Khi baseline đã đạt `1.0`, một `SKILL.md` dài tạo `+1 turn` và `+7,740 input tokens` — chỉ kích hoạt skill khi lợi ích thực tế vượt chi phí vận hành.
+4. **Rõ hợp đồng phản hồi quyết định tốc độ tự sửa mã:** Thêm một dòng nhắc `errors=[]` khi hợp lệ giúp `CodeRepairAgent` giảm từ `11 turns` (`35,245` tokens) xuống `4 turns` (`7,147` tokens) để pass sạch `7/7` test.
+5. **Chống thoái hóa cần kết hợp nghiệm thu xác định + OpenJudge:** `CandidateArchive` giữ `active_version_id = "v2_evolved"` (`0.95`) trước `v3_regressed` (`0.21`) và tránh bẫy `TrajectoryStepEfficiencyGrader = 1.0` trên bước nộp lỗi `72W > 40W`.
+6. **Trung thực với chi phí token & điểm hòa vốn:** Khi baseline đã đạt `1.0`, một `SKILL.md` dài tạo `+1 turn` và `+6,589 input tokens` — chỉ kích hoạt skill khi lợi ích thực tế vượt chi phí vận hành.
 
 ### 7.2. Câu hỏi tư duy
 
 1. Nếu `evolve_skill_from_failure()` ghi đè `SKILL.md` hai lần liên tiếp trong `1 ms` trên filesystem độ phân giải `mtime` thấp, `LocalSkillLoader` sẽ trả phiên bản nào và `_write_skill_with_fresh_mtime()` khắc phục bằng cách nào?
-2. Trong thực nghiệm Mục 5.1, baseline `riverbank_relay` đạt `1.0` với `5,668` input tokens còn bản có `SKILL.md` đạt `1.0` với `13,408` input tokens. Bạn sẽ bổ sung điều kiện nào vào cổng `Anti-Regression Gate` để không kích hoạt một skill chỉ làm phình chi phí?
+2. Trong thực nghiệm Mục 5.1, baseline `riverbank_relay` đạt `1.0` với `5,487` input tokens còn bản có `SKILL.md` đạt `1.0` với `12,076` input tokens. Bạn sẽ bổ sung điều kiện nào vào cổng `Anti-Regression Gate` để không kích hoạt một skill chỉ làm phình chi phí?
 3. Với `BUGGY_CHECKER_CODE`, tại sao lỗi `.get("lanterns", 0)` lại nguy hiểm hơn một `KeyError` ngay khi thiếu dữ liệu đầu vào?
 4. Vì sao `TrajectoryStepEfficiencyGrader` chấm `1.0` cho `v1_weak` dù `submit_plan` thất bại ở `72W > 40W`? Nên đặt cổng chặn nào trước khi tính điểm hiệu suất bước?
 5. Sau khi `rollback("v1")` từ `v2` (đã có quy tắc `scope: library`), điều gì thay đổi ở nhiệm vụ kế tiếp tại Thư viện và những dữ kiện nào trong `CandidateArchive` bắt buộc không được xóa?

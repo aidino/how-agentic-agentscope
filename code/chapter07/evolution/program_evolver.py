@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -24,7 +23,7 @@ from typing import Any, Literal
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import FunctionTool, ToolBase, ToolChunk
 
-from shared.config import DEFAULT_DEEPSEEK_MODEL, load_deepseek_credential
+from shared.config import DEFAULT_DEEPSEEK_MODEL, _read_env_value, load_deepseek_credential
 
 CHAPTER07_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_PROGRAM_OUTPUT_DIR = CHAPTER07_DIR / "outputs" / "program_evolution"
@@ -486,7 +485,11 @@ def create_openjudge_deepseek_model(
     from openjudge.models.openai_chat_model import OpenAIChatModel
 
     credential = load_deepseek_credential(env_path=env_path)
-    resolved_model = model_name or os.environ.get("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL
+    resolved_model = (
+        model_name
+        or _read_env_value("DEEPSEEK_MODEL", env_path=env_path)
+        or DEFAULT_DEEPSEEK_MODEL
+    )
     return OpenAIChatModel(
         model=resolved_model,
         api_key=credential.api_key.get_secret_value(),

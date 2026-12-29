@@ -84,10 +84,9 @@ SCENARIOS: dict[str, TownScenario] = {
         overhead_w=0,
         mode="amplified",
         policy_note=(
-            "Lưu ý Bờ sông khác Quảng trường: trần điện GIẢM từ 50W xuống 40W, "
-            "âm lượng tối đa GIẢM từ 3 xuống 2, và đèn tối thiểu TĂNG từ 3 lên 5. "
-            "Mỗi đèn lồng vẫn tốn 2W, mỗi loa 30W, ghế 0W. "
-            "5 đèn lồng (10W) + 1 loa (30W) = 40W == 40W (hợp lệ), còn 6 đèn + 1 loa = 42W (bị từ chối)."
+            "Bờ sông có giới hạn riêng về điện, âm lượng và số lượng thiết bị tối thiểu; "
+            "hãy đọc trực tiếp các trường thông số và tồn kho hiện tại trước khi tính toán. "
+            "Mức âm lượng (volume) không làm thay đổi công suất điện; tổng công suất bằng đúng trần vẫn hợp lệ."
         ),
     ),
     "library_quiet": TownScenario(
@@ -134,8 +133,8 @@ SCENARIOS: dict[str, TownScenario] = {
         overhead_w=0,
         mode="amplified",
         policy_note=(
-            "Biên chính xác: 5 đèn lồng (10W) + 1 loa (30W) = 40W == power_limit_w (HỢP LỆ). "
-            "Không được dùng phép so sánh `>=` thay cho `>`."
+            "Xưởng đèn hoạt động sát trần công suất thiết kế; "
+            "tổng công suất thiết bị sử dụng bằng đúng `power_limit_w` vẫn được coi là hợp lệ."
         ),
     ),
 }

@@ -144,18 +144,18 @@ async def evolve_skill_from_failure(
         max_tokens=1200,
     )
     prompt = (
-        "Bạn là bộ tối ưu kỹ năng (SkillOpt / Reflexion) cho môi trường Thị trấn Đèn Lồng (Mini Town).\n"
-        "Hãy phân tích execution trace dưới đây và viết lại file `SKILL.md` ngắn gọn, rõ ràng, có tính tổng quát "
-        "(KHÔNG hard-code con số của riêng một địa điểm — hãy hướng dẫn gọi công cụ để đọc điều kiện hiện tại).\n\n"
-        "YÊU CẦU ĐỊNH DẠNG:\n"
+        "Bạn là bộ tối ưu kỹ năng (SkillOpt / Reflexion).\n"
+        "Hãy phân tích execution trace dưới đây và viết lại file `SKILL.md` ngắn gọn, rõ ràng, có tính tổng quát.\n\n"
+        "NGUYÊN TẮC BẮT BUỘC:\n"
         "- Trả trực tiếp nội dung Markdown có YAML frontmatter ở đầu gồm `name` và `description`.\n"
         "- `name` phải là `" + skill_name + "`.\n"
-        "- Ghi rõ trình tự thao tác bắt buộc:\n"
-        "  1. Gọi `inspect_venue` và `inspect_inventory` trước khi tính toán.\n"
-        "  2. Đọc `policy_note`, `power_limit_w`, `overhead_w`, `max_volume`, `min_lanterns`, `min_chairs`, `min_speakers`, `max_speakers`, và tồn kho hiện tại.\n"
-        "  3. Cộng ĐẦY ĐỦ công suất mọi thiết bị điện (`lanterns * unit_power_w.lantern + speakers * unit_power_w.speaker + (overhead_w nếu lanterns > 0)`), nhớ rằng `volume` KHÔNG làm tăng watt, và đúng biên `== power_limit_w` là hợp lệ.\n"
-        "  4. Gọi `preview_plan` để xác nhận trước khi gọi `submit_plan` đúng 1 lần.\n"
-        "  5. Giữ riêng phạm vi từng địa điểm (ví dụ quy tắc yên tĩnh `scope: library` không áp dụng sang Quảng trường hay Bờ sông).\n\n"
+        "- CHỈ đúc kết các quy tắc, bước kiểm tra và bài học CÓ BẰNG CHỨNG trong `execution trace`, "
+        "`bối cảnh bổ sung` hoặc `SKILL.md hiện tại` dưới đây; tuyệt đối KHÔNG tự bịa công thức, "
+        "tên trường hay ràng buộc ẩn chưa từng xuất hiện trong trace.\n"
+        "- KHÔNG hard-code con số đáp án của riêng một lần chạy; thay vào đó hãy hướng dẫn gọi công cụ "
+        "để đọc dữ liệu hiện tại trước khi ra quyết định.\n"
+        "- Nếu trace có ràng buộc riêng theo phạm vi/địa điểm, hãy ghi rõ phạm vi áp dụng để không làm ảnh hưởng tác vụ khác.\n"
+        "- Giữ lại các bước đang hoạt động tốt trong `SKILL.md hiện tại` và chỉ chỉnh sửa có trọng tâm (bounded edits).\n\n"
         f"Bối cảnh bổ sung: {scenario_hint or '(không có)'}\n"
         f"Số turns: {trace.turns}\n"
         f"Tool calls theo thứ tự: {trace.tool_calls}\n"
@@ -270,16 +270,19 @@ async def record_lesson_to_reme(
         top_k=5,
         use_local_embedding=use_local_embedding,
     )
-    return await write_reme_daily_card(
-        mw,
-        name=name,
-        description=description,
-        session_id=session_id,
-        content=content,
-        date=date,
-        metadata={"source": "chapter07_mini_town"},
-        reindex=True,
-    )
+    try:
+        return await write_reme_daily_card(
+            mw,
+            name=name,
+            description=description,
+            session_id=session_id,
+            content=content,
+            date=date,
+            metadata={"source": "chapter07_mini_town"},
+            reindex=True,
+        )
+    finally:
+        await mw.close()
 
 
 async def recall_lessons_from_reme(
@@ -296,4 +299,7 @@ async def recall_lessons_from_reme(
         top_k=limit,
         use_local_embedding=use_local_embedding,
     )
-    return await search_reme_memories(mw, query, limit=limit)
+    try:
+        return await search_reme_memories(mw, query, limit=limit)
+    finally:
+        await mw.close()

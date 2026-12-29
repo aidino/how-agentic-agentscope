@@ -102,9 +102,17 @@ async def demo_skill_live(skills_dir: Path = DEFAULT_SKILLS_DIR) -> None:
     print(f"Eval 2: {r2}")
 
 
-async def demo_program_live(out_dir: Path = DEFAULT_PROGRAM_OUTPUT_DIR) -> None:
+def prepare_buggy_checker(out_dir: Path = DEFAULT_PROGRAM_OUTPUT_DIR) -> Path:
+    """Tạo thư mục đầu ra (nếu chưa tồn tại) và khởi tạo tệp checker lỗi để demo."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / "cli_town_checker.py"
     target.write_text(BUGGY_CHECKER_CODE, encoding="utf-8")
+    return target
+
+
+async def demo_program_live(out_dir: Path = DEFAULT_PROGRAM_OUTPUT_DIR) -> None:
+    target = prepare_buggy_checker(out_dir)
     agent = Agent(
         name="CodeRepairAgent",
         system_prompt=(
