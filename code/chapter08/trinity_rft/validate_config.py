@@ -8,6 +8,7 @@ Các quy tắc kiểm tra đối chiếu trực tiếp từ mã nguồn chính t
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -80,7 +81,24 @@ def _is_positive_int(val: Any) -> bool:
 
 
 def _is_positive_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0
+    return (
+        isinstance(val, (int, float))
+        and not isinstance(val, bool)
+        and math.isfinite(val)
+        and val > 0
+    )
+
+
+def _is_positive_numeric_or_str(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, str):
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            return False
+        return math.isfinite(num) and num > 0
+    return _is_positive_number(val)
 
 
 def validate_trinity_config(yaml_path: Path) -> list[str]:
@@ -176,18 +194,13 @@ def validate_trinity_config(yaml_path: Path) -> list[str]:
                         f"`algorithm.advantage_fn_args.fnorm` không hợp lệ: {fnorm!r}. Chỉ chấp nhận 'std' hoặc 'none'."
                     )
                 epsilon = adv_args.get("epsilon")
-                if epsilon is not None and not _is_positive_number(float(epsilon) if isinstance(epsilon, str) else epsilon):
-                    errors.append("`algorithm.advantage_fn_args.epsilon` phải > 0.")
+                if epsilon is not None and not _is_positive_numeric_or_str(epsilon):
+                    errors.append("`algorithm.advantage_fn_args.epsilon` phải là số hữu hạn > 0.")
 
         opt = alg.get("optimizer")
         if isinstance(opt, dict) and "lr" in opt:
-            lr_val = opt["lr"]
-            try:
-                lr_num = float(lr_val)
-            except (TypeError, ValueError):
-                lr_num = -1.0
-            if lr_num <= 0:
-                errors.append("`algorithm.optimizer.lr` phải là số dương.")
+            if not _is_positive_numeric_or_str(opt["lr"]):
+                errors.append("`algorithm.optimizer.lr` phải là số hữu hạn dương.")
     elif "algorithm" in data:
         errors.append("`algorithm` phải là mapping.")
 

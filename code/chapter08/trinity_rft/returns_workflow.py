@@ -51,9 +51,18 @@ def build_gigpo_step_records(
     run_id: int,
     episode_reward: float,
 ) -> list[dict[str, Any]]:
-    """Chuyển trace của `ReturnsEnv` sang bản ghi bước khớp hợp đồng `GiGPOAdvantageFn`."""
+    """Chuyển trace của `ReturnsEnv` sang bản ghi bước khớp hợp đồng `GiGPOAdvantageFn`.
+
+    Cộng `episode_reward` vào `info["step_reward"]` của bước cuối để `GiGPOAdvantageFn`
+    không làm triệt tiêu `G_t` về `0.0` cho các quỹ đạo thắng (do Trinity-RFT chỉ fallback
+    về `exp.reward` khi khóa `step_reward` hoàn toàn vắng mặt).
+    """
     records: list[dict[str, Any]] = []
+    last_idx = len(env.steps) - 1
     for step_idx, step in enumerate(env.steps):
+        step_reward = float(step["step_reward"])
+        if step_idx == last_idx:
+            step_reward += float(episode_reward)
         records.append(
             {
                 "eid": {"run": run_id, "step": step_idx},
@@ -61,7 +70,7 @@ def build_gigpo_step_records(
                 "action": step["action"],
                 "info": {
                     "env_state_hash": step["anchor_state"],
-                    "step_reward": float(step["step_reward"]),
+                    "step_reward": step_reward,
                     "tool": step["tool"],
                     "ok": bool(step["ok"]),
                 },

@@ -73,12 +73,12 @@ CALCULATOR_TASKS: list[dict[str, Any]] = [
 ]
 
 
-def _safe_eval_node(node: ast.AST) -> float:
+def _safe_eval_node(node: ast.AST) -> int | float:
     """Đệ quy tính biểu thức toán học từ AST (từ chối tuyệt đối import, attribute, lambda)."""
     if isinstance(node, ast.Expression):
         return _safe_eval_node(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
-        return float(node.value)
+        return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
         left = _safe_eval_node(node.left)
         right = _safe_eval_node(node.right)
@@ -89,14 +89,17 @@ def _safe_eval_node(node: ast.AST) -> float:
         result = _BIN_OPS[type(node.op)](left, right)
         if not math.isfinite(result):
             raise ValueError("Kết quả không hữu hạn.")
-        return float(result)
+        return result
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
-        return float(_UNARY_OPS[type(node.op)](_safe_eval_node(node.operand)))
+        return _UNARY_OPS[type(node.op)](_safe_eval_node(node.operand))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _SAFE_FUNCS:
         if node.keywords:
             raise ValueError("Không hỗ trợ keyword args trong hàm toán học.")
         args = [_safe_eval_node(arg) for arg in node.args]
-        return float(_SAFE_FUNCS[node.func.id](*args))
+        result = _SAFE_FUNCS[node.func.id](*args)
+        if not math.isfinite(result):
+            raise ValueError("Kết quả không hữu hạn.")
+        return result
     raise ValueError(f"Cú pháp không được phép: {type(node).__name__}")
 
 
@@ -210,12 +213,12 @@ class CalculatorEnv:
             payload: dict[str, Any] = {
                 "ok": True,
                 "expression": expr,
-                "value": round(value, 6),
+                "value": round(float(value), 6),
             }
             self.tool_calls += 1
             self.history.append(payload)
             step_reward = 0.0
-        except (SyntaxError, ValueError, ZeroDivisionError, OverflowError) as exc:
+        except (SyntaxError, ValueError, ZeroDivisionError, OverflowError, TypeError) as exc:
             payload = {"ok": False, "expression": expr, "error": str(exc)}
             step_reward = -0.05
 

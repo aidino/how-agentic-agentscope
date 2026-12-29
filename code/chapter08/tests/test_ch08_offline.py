@@ -57,6 +57,17 @@ def test_calculator_env_verifiable_reward() -> None:
     bad = env_safe.calculate("__import__('os').system('echo hacked')")
     assert bad["ok"] is False
 
+    # 4b. Hàm round(x, ndigits) bảo toàn int và lỗi arity/type được bắt gọn
+    rounded = env_safe.calculate("round(3.14159, 2)")
+    assert rounded["ok"] is True
+    assert rounded["value"] == 3.14
+    rounded_expr = env_safe.calculate("round(3.14159, 1 + 1)")
+    assert rounded_expr["ok"] is True
+    assert rounded_expr["value"] == 3.14
+    assert env_safe.calculate("round()")["ok"] is False
+    assert env_safe.calculate("abs(1, 2)")["ok"] is False
+    assert env_safe.calculate("round(3.14159, 2.0)")["ok"] is False
+
     # 5. submit_answer phải là is_read_only=False và chịu ràng buộc PermissionEngine
     tools = {tool.name: tool for tool in build_calculator_tools(env_ok)}
     assert tools["calculate"].is_read_only is True
@@ -255,21 +266,59 @@ def test_trinity_rft_yaml_schema_valid(tmp_path: Path) -> None:
     assert TUFT_YAML.is_file()
     assert validate_tuft_config(TUFT_YAML, require_rl_capabilities=True) == []
 
-    # YAML lỗi: thiếu trainer/buffer và mode/fnorm sai
+    # YAML lỗi: thiếu trainer/buffer và mode/fnorm/epsilon/lr sai (kể cả không phải số & inf)
     bad_yaml = tmp_path / "bad_trinity.yaml"
     bad_yaml.write_text(
         "mode: invalid_mode\n"
         "model:\n  model_path: ''\n"
         "cluster:\n  node_num: 0\n  gpu_per_node: 0\n"
         "algorithm:\n  algorithm_type: gigpo\n  repeat_times: 1\n"
-        "  advantage_fn: wrong_fn\n  advantage_fn_args:\n    fnorm: bogus\n    gamma: 1.5\n",
+        "  advantage_fn: wrong_fn\n  advantage_fn_args:\n    fnorm: bogus\n    gamma: 1.5\n"
+        "    epsilon: not_a_num\n  optimizer:\n    lr: inf\n",
         encoding="utf-8",
     )
     errors = validate_trinity_config(bad_yaml)
-    assert len(errors) >= 5
+    assert len(errors) >= 7
     joined = " | ".join(errors)
-    for token in ("mode", "explorer", "buffer", "trainer", "repeat_times", "fnorm", "gamma"):
+    for token in ("mode", "explorer", "buffer", "trainer", "repeat_times", "fnorm", "gamma", "epsilon", "lr"):
         assert token in joined
+
+    inf_eps_yaml = tmp_path / "inf_eps.yaml"
+    inf_eps_yaml.write_text(
+        "algorithm:\n  algorithm_type: gigpo\n  repeat_times: 4\n"
+        "  advantage_fn: gigpo\n  advantage_fn_args:\n    epsilon: inf\n",
+        encoding="utf-8",
+    )
+    assert any("epsilon" in e for e in validate_trinity_config(inf_eps_yaml))
+
+
+def test_build_gigpo_step_records_propagates_episode_reward() -> None:
+    """Bước cuối của build_gigpo_step_records phải cộng episode_reward để G_t > 0."""
+    from chapter08.envs.returns_env import ReturnsEnv
+    from chapter08.rl.advantages import compute_discounted_returns
+    from chapter08.trinity_rft.returns_workflow import build_gigpo_step_records
+
+    env = ReturnsEnv(customer_revision=True, revision_mode="exchange_size")
+    env.get_order("R104")
+    env.get_return_policy("L1")
+    env.ask_customer("Bạn muốn xử lý gì?")
+    d1 = env.prepare_return("R104", ["L1"], action_type="refund")
+    env.confirm_return(d1["draft_id"])
+    d2 = env.prepare_return("R104", ["L1"], action_type="exchange_size", target_size="L")
+    env.confirm_return(d2["draft_id"])
+    env.exchange_item(d2["draft_id"])
+    env.finish("exchanged", "Đã đổi sang size L.")
+    grade = env.grade()
+    assert grade["reward"] == 1.0
+
+    records = build_gigpo_step_records(env, run_id=0, episode_reward=grade["reward"])
+    assert len(records) == len(env.steps)
+    # Các bước trung gian giữ nguyên step_reward gốc (0.0); bước cuối nhận + episode_reward (1.0)
+    assert all(r["info"]["step_reward"] == 0.0 for r in records[:-1])
+    assert records[-1]["info"]["step_reward"] == pytest.approx(1.0)
+    disc = compute_discounted_returns([r["info"]["step_reward"] for r in records], gamma=0.9)
+    assert disc[0] > 0.0
+    assert disc[-1] == pytest.approx(1.0)
 
 
 def test_openjudge_error_surfacing(monkeypatch: pytest.MonkeyPatch) -> None:
