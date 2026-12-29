@@ -1,0 +1,55 @@
+# Cấu hình tham chiếu máy chủ TuFT (Tenant-unified Fine-Tuning) cho Memory Writer nhỏ.
+# Schema đối chiếu trực tiếp từ: https://github.com/agentscope-ai/TuFT/blob/main/config/tuft_config.example.yaml
+#
+# Lưu ý phần cứng (Chương 5):
+# - Trên máy cá nhân RTX 3070 8 GB không chạy trực tiếp SFT model 4B tại đây; bài lab 5-5
+#   dùng DeepSeek structured output (`extract_memory_candidates`) làm baseline và cung cấp
+#   file YAML chuẩn này để triển khai khi có GPU cluster (>= 16–24 GB VRAM).
+# - Khởi chạy trên máy chủ GPU có cài `tuft`:
+#     tuft launch --port 10610 --config code/chapter05/configs/tuft_memory_writer.yaml
+#
+# Công thức SFT khuyến nghị ở phía client (dựa trên tinh thần Experiment 5-5 của how-agentic):
+# - Nhiệm vụ: chuyển (tin nhắn mới, hội thoại gần đây, ký ức hiện có, scope) -> JSON danh sách ứng viên.
+# - Loss: chỉ tính `response_only=True` trên phần JSON đầu ra (không phạt token đầu vào).
+# - Tách tập dữ liệu: chia train/dev/test theo TRỌN VẸN PHIÊN HỘI THOẠI để chống rò rỉ dữ liệu.
+# - Tiêu chí chọn checkpoint: KHÔNG chỉ nhìn train loss; chạy sinh thực tế trên dev set và chấm
+#   bằng `MemoryAccuracyGrader` + `MemoryDetailPreservationGrader` (OpenJudge) + quote exact match.
+# - Quy tắc nhãn quan trọng: tách bạch `fact` (sự kiện đã xảy ra), `plan` (dự định), `pending`
+#   (chưa quyết định — không ghi đè kế hoạch cũ) và giữ nguyên scope + các điều kiện đi kèm.
+
+checkpoint_dir: ~/.cache/tuft/checkpoints/feya-memory-writer
+model_owner: how-agentic-agentscope
+
+supported_models:
+  - model_name: Qwen/Qwen3-4B
+    model_path: Qwen/Qwen3-4B
+    max_model_len: 8192
+    # Chỉ bật capability [training] cho hồ sơ SFT memory writer:
+    # TuFT sẽ không khởi tạo vLLM sampling backend, giúp tiết kiệm VRAM GPU.
+    capabilities:
+      - training
+    tensor_parallel_size: 1
+    temperature: 0.0
+    top_p: 1.0
+    top_k: -1
+    max_lora_rank: 16
+    max_loras: 2
+    # TuFT đặt lora_alpha = rank * lora_alpha_ratio (mặc định 2 -> alpha=32 với rank=16).
+    lora_alpha_ratio: 2
+    training_backend: hf
+
+authorized_users:
+  # Chỉ dùng khóa mẫu cho dev cục bộ; production phải thay bằng hệ thống xác thực riêng.
+  tuft-dev-placeholder: memory-writer-trainer
+
+persistence:
+  # Có thể chuyển sang REDIS hoặc FILE khi cần khôi phục trạng thái job sau khi khởi động lại.
+  mode: FILE
+  file_path: ~/.cache/tuft/feya_memory_writer_state.json
+
+telemetry:
+  enabled: false
+  service_name: tuft-feya-memory-writer
+  resource_attributes:
+    chapter: chapter05
+    role: memory-writer-sft

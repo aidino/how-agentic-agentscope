@@ -1,0 +1,339 @@
+{
+  "dataset_name": "feya_vietnamese_locomo_lite_v1",
+  "description": "Tập hội thoại đa phiên tiếng Việt mô phỏng theo phong cách LoCoMo/how-agentic Chương 5: có biến đổi theo thời gian (kèm bản bổ sung trễ), tách bạch plan/pending/fact, phạm vi scope, quan hệ đa bước A-MEM và chi tiết bị lược trong tóm tắt.",
+  "user": "Minh",
+  "assistant": "Feya",
+  "sessions": [
+    {
+      "session_id": "sess-01",
+      "date": "2026-06-02",
+      "summary": "Minh chia sẻ địa chỉ làm việc tại Quận 1 và lịch họp cố định thứ Hai.",
+      "summary_turn_ids": ["T-01-01"],
+      "turns": [
+        {
+          "turn_id": "T-01-01",
+          "timestamp": "2026-06-02T09:15:00",
+          "speaker": "user",
+          "text": "Từ 02/06 mình làm ở Tòa nhà Marina, 12 Lê Lợi, Q.1, lịch họp nhóm cố định thứ Hai lúc 09:00."
+        },
+        {
+          "turn_id": "T-01-02",
+          "timestamp": "2026-06-02T09:16:00",
+          "speaker": "assistant",
+          "text": "Mình đã ghi nhận địa chỉ làm việc tại Quận 1 và lịch họp thứ Hai lúc 09:00."
+        }
+      ]
+    },
+    {
+      "session_id": "sess-02",
+      "date": "2026-06-05",
+      "summary": "Minh lập kế hoạch đọc sách 20 phút mỗi tối, chạy bộ 30 phút và giới thiệu dự án Sao Khuê.",
+      "summary_turn_ids": ["T-02-01", "T-02-02"],
+      "turns": [
+        {
+          "turn_id": "T-02-01",
+          "timestamp": "2026-06-05T20:00:00",
+          "speaker": "user",
+          "text": "Mình dự định đọc sách 20 phút mỗi tối bằng sách giấy; riêng lịch chạy bộ vẫn 30 phút vào cuối buổi chiều."
+        },
+        {
+          "turn_id": "T-02-02",
+          "timestamp": "2026-06-05T20:05:00",
+          "speaker": "user",
+          "text": "À, mình đang phụ trách dự án Sao Khuê — một trợ lý học tập cá nhân chạy trên AgentScope."
+        },
+        {
+          "turn_id": "T-02-03",
+          "timestamp": "2026-06-05T20:06:00",
+          "speaker": "assistant",
+          "text": "Rất rõ rồi! Kế hoạch đọc sách, chạy bộ và dự án Sao Khuê đều được lưu theo từng phạm vi riêng."
+        }
+      ]
+    },
+    {
+      "session_id": "sess-03",
+      "date": "2026-06-08",
+      "summary": "Nhóm Sao Khuê chốt ngăn xếp kỹ thuật và Minh tạm đổi sách thiên văn.",
+      "summary_turn_ids": ["T-03-01", "T-03-02"],
+      "turns": [
+        {
+          "turn_id": "T-03-01",
+          "timestamp": "2026-06-08T14:20:00",
+          "speaker": "user",
+          "text": "Dự án Sao Khuê sử dụng ZvecStore cho tìm kiếm vector, ReMe cho ký ức dài hạn, và OpenJudge (chạy trên model deepseek-chat) để chấm điểm."
+        },
+        {
+          "turn_id": "T-03-02",
+          "timestamp": "2026-06-08T21:10:00",
+          "speaker": "user",
+          "text": "Cuốn 'Vũ trụ trong vỏ hạt dẻ' hơi nhiều thuật ngữ lượng tử nên mình tạm đổi sang 'Lược sử thời gian' bản minh họa."
+        },
+        {
+          "turn_id": "T-03-03",
+          "timestamp": "2026-06-08T21:15:00",
+          "speaker": "user",
+          "text": "Mình chưa từng dùng công cụ vector nào khác ngoài công cụ đang gắn với Sao Khuê. Đồng nghiệp Lan đang phụ trách module chấm điểm OpenJudge."
+        }
+      ]
+    },
+    {
+      "session_id": "sess-04",
+      "date": "2026-06-14",
+      "summary": "Nhóm họp tổng kết tại quán Mây Chiều chiều 14/06.",
+      "summary_turn_ids": ["T-04-01"],
+      "turns": [
+        {
+          "turn_id": "T-04-01",
+          "timestamp": "2026-06-14T15:00:00",
+          "speaker": "user",
+          "text": "Chiều nay nhóm họp tổng kết ở quán Mây Chiều nhé."
+        },
+        {
+          "turn_id": "T-04-02",
+          "timestamp": "2026-06-14T15:04:00",
+          "speaker": "user",
+          "text": "Chủ quán còn pha thêm cà phê muối ít đường và trà ô long rang nhài cho mình, ngồi bàn số 7 sát cửa sổ."
+        },
+        {
+          "turn_id": "T-04-03",
+          "timestamp": "2026-06-14T15:05:00",
+          "speaker": "assistant",
+          "text": "Đã ghi chú buổi họp tại quán Mây Chiều."
+        }
+      ]
+    },
+    {
+      "session_id": "sess-05",
+      "date": "2026-06-16",
+      "summary": "Minh thông báo sắp chuyển văn phòng sang Thủ Đức từ 18/06 và cân nhắc đổi giờ đọc sách.",
+      "summary_turn_ids": ["T-05-01", "T-05-02"],
+      "turns": [
+        {
+          "turn_id": "T-05-01",
+          "timestamp": "2026-06-16T10:30:00",
+          "speaker": "user",
+          "text": "Từ 18/06 văn phòng chuyển về Khu Công Nghệ Cao, Lô E2, Thủ Đức, làm việc hybrid thứ 2, 4, 6."
+        },
+        {
+          "turn_id": "T-05-02",
+          "timestamp": "2026-06-16T21:00:00",
+          "speaker": "user",
+          "text": "Mình đang cân nhắc đổi sang đọc buổi sáng xem sao, chưa quyết định đâu, buổi tối vẫn giữ nguyên."
+        }
+      ]
+    },
+    {
+      "session_id": "sess-06",
+      "date": "2026-06-19",
+      "summary": "Minh bổ sung trễ thông tin giai đoạn tạm làm ở Bình Thạnh (từ 10/06) và ngày 20/06 chốt giảm giờ đọc sách.",
+      "summary_turn_ids": ["T-06-01", "T-06-02"],
+      "turns": [
+        {
+          "turn_id": "T-06-01",
+          "timestamp": "2026-06-19T11:00:00",
+          "speaker": "user",
+          "text": "Bổ sung trễ một chút: từ 10/06 mình từng tạm làm việc ở Co-working Bình Thạnh, 45 Điện Biên Phủ trong lúc sửa văn phòng."
+        },
+        {
+          "turn_id": "T-06-02",
+          "timestamp": "2026-06-20T20:15:00",
+          "speaker": "user",
+          "text": "Chốt rồi: giảm còn 10 phút đọc sách mỗi tối, giữ nguyên sách giấy; riêng lịch chạy bộ vẫn 30 phút."
+        }
+      ]
+    }
+  ],
+  "temporal_events": [
+    {
+      "entity": "Minh",
+      "attribute": "dia_chi_lam_viec",
+      "value": "Tòa nhà Marina, 12 Lê Lợi, Q.1",
+      "scope": "lich_lam_viec",
+      "valid_from": "2026-06-02",
+      "received_on": "2026-06-02",
+      "status": "fact",
+      "source_turn_id": "T-01-01",
+      "quote": "Từ 02/06 mình làm ở Tòa nhà Marina, 12 Lê Lợi, Q.1"
+    },
+    {
+      "entity": "Minh",
+      "attribute": "dia_chi_lam_viec",
+      "value": "Khu Công Nghệ Cao, Lô E2, Thủ Đức (hybrid T2-T4-T6)",
+      "scope": "lich_lam_viec",
+      "valid_from": "2026-06-18",
+      "received_on": "2026-06-16",
+      "status": "fact",
+      "source_turn_id": "T-05-01",
+      "quote": "Từ 18/06 văn phòng chuyển về Khu Công Nghệ Cao, Lô E2, Thủ Đức, làm việc hybrid thứ 2, 4, 6."
+    },
+    {
+      "entity": "Minh",
+      "attribute": "dia_chi_lam_viec",
+      "value": "Co-working Bình Thạnh, 45 Điện Biên Phủ",
+      "scope": "lich_lam_viec",
+      "valid_from": "2026-06-10",
+      "received_on": "2026-06-19",
+      "status": "fact",
+      "source_turn_id": "T-06-01",
+      "quote": "từ 10/06 mình từng tạm làm việc ở Co-working Bình Thạnh, 45 Điện Biên Phủ"
+    },
+    {
+      "entity": "Minh",
+      "attribute": "thoi_luong_doc_sach",
+      "value": "Dự định đọc sách 20 phút mỗi tối bằng sách giấy",
+      "scope": "ke_hoach_doc_sach",
+      "valid_from": "2026-06-05",
+      "received_on": "2026-06-05",
+      "status": "plan",
+      "source_turn_id": "T-02-01",
+      "quote": "Mình dự định đọc sách 20 phút mỗi tối bằng sách giấy"
+    },
+    {
+      "entity": "Minh",
+      "attribute": "thoi_diem_doc_sach_can_nhac",
+      "value": "Cân nhắc đổi sang đọc buổi sáng, chưa quyết định (buổi tối vẫn giữ nguyên)",
+      "scope": "ke_hoach_doc_sach",
+      "valid_from": "2026-06-16",
+      "received_on": "2026-06-16",
+      "status": "pending",
+      "source_turn_id": "T-05-02",
+      "quote": "Mình đang cân nhắc đổi sang đọc buổi sáng xem sao, chưa quyết định đâu, buổi tối vẫn giữ nguyên."
+    },
+    {
+      "entity": "Minh",
+      "attribute": "thoi_luong_doc_sach",
+      "value": "10 phút mỗi tối bằng sách giấy",
+      "scope": "ke_hoach_doc_sach",
+      "valid_from": "2026-06-20",
+      "received_on": "2026-06-20",
+      "status": "plan",
+      "source_turn_id": "T-06-02",
+      "quote": "giảm còn 10 phút đọc sách mỗi tối, giữ nguyên sách giấy"
+    },
+    {
+      "entity": "Minh",
+      "attribute": "thoi_luong_chay_bo",
+      "value": "30 phút vào cuối buổi chiều",
+      "scope": "ke_hoach_tap_luyen",
+      "valid_from": "2026-06-05",
+      "received_on": "2026-06-05",
+      "status": "plan",
+      "source_turn_id": "T-02-01",
+      "quote": "riêng lịch chạy bộ vẫn 30 phút vào cuối buổi chiều."
+    },
+    {
+      "entity": "Minh",
+      "attribute": "phong_cach_tra_loi",
+      "value": "Trả lời ngắn gọn, đi thẳng vào ý chính",
+      "scope": "general",
+      "valid_from": "2026-06-01",
+      "received_on": "2026-06-01",
+      "status": "fact",
+      "source_turn_id": "T-01-01",
+      "quote": "Trả lời ngắn gọn, đi thẳng vào ý chính."
+    }
+  ],
+  "amem_notes": [
+    {
+      "note_id": "N-01",
+      "content": "Minh phụ trách dự án Sao Khuê, một trợ lý học tập cá nhân chạy trên AgentScope.",
+      "keywords": ["Minh", "Sao Khuê", "AgentScope", "trợ lý học tập"],
+      "tags": ["dự án", "vai trò"],
+      "context": "Thông tin phân công chủ trì dự án Sao Khuê.",
+      "timestamp": "2026-06-05",
+      "source_turn_id": "T-02-02"
+    },
+    {
+      "note_id": "N-02",
+      "content": "Dự án Sao Khuê sử dụng ZvecStore cho tìm kiếm vector, ReMe cho ký ức dài hạn, và OpenJudge (deepseek-chat) để chấm điểm.",
+      "keywords": ["Sao Khuê", "ZvecStore", "ReMe", "OpenJudge", "deepseek-chat"],
+      "tags": ["kiến trúc", "công nghệ"],
+      "context": "Các thành phần cốt lõi của kiến trúc Sao Khuê.",
+      "timestamp": "2026-06-08",
+      "source_turn_id": "T-03-01"
+    },
+    {
+      "note_id": "N-03",
+      "content": "Minh chưa từng dùng công cụ vector nào khác ngoài công cụ đang gắn với Sao Khuê. Lan phụ trách module chấm điểm OpenJudge.",
+      "keywords": ["vector", "Lan", "OpenJudge", "Sao Khuê"],
+      "tags": ["nhân sự", "tham chiếu"],
+      "context": "Câu phủ định tham chiếu sang ZvecStore của Sao Khuê; phân công Lan.",
+      "timestamp": "2026-06-08",
+      "source_turn_id": "T-03-03"
+    },
+    {
+      "note_id": "N-04",
+      "content": "Cuốn 'Vũ trụ trong vỏ hạt dẻ' hơi nhiều thuật ngữ lượng tử nên Minh tạm đổi sang 'Lược sử thời gian' bản minh họa.",
+      "keywords": ["sách", "Vũ trụ trong vỏ hạt dẻ", "Lược sử thời gian", "thiên văn"],
+      "tags": ["đọc sách"],
+      "context": "Lý do đổi sách thiên văn đang đọc.",
+      "timestamp": "2026-06-08",
+      "source_turn_id": "T-03-02"
+    }
+  ],
+  "relations": [
+    {"src": "Minh", "relation": "phu_trach", "dst": "DuAn_SaoKhue", "source_turn_id": "T-02-02"},
+    {"src": "DuAn_SaoKhue", "relation": "su_dung_cong_nghe", "dst": "ZvecStore", "source_turn_id": "T-03-01"},
+    {"src": "DuAn_SaoKhue", "relation": "su_dung_cong_nghe", "dst": "ReMe", "source_turn_id": "T-03-01"},
+    {"src": "DuAn_SaoKhue", "relation": "su_dung_cong_nghe", "dst": "OpenJudge", "source_turn_id": "T-03-01"},
+    {"src": "Lan", "relation": "dong_nghiep_tai", "dst": "DuAn_SaoKhue", "source_turn_id": "T-03-03"},
+    {"src": "Lan", "relation": "phu_trach_phan", "dst": "BoChamDiem_OpenJudge", "source_turn_id": "T-03-03"},
+    {"src": "BoChamDiem_OpenJudge", "relation": "chay_tren_model", "dst": "deepseek-chat", "source_turn_id": "T-03-01"}
+  ],
+  "note_links": [
+    {"src": "N-01", "dst": "N-02", "reason": "Minh chủ trì dự án Sao Khuê nên liên kết tới ngăn xếp kỹ thuật của dự án."},
+    {"src": "N-02", "dst": "N-03", "reason": "Bổ sung tiền đề 'công cụ vector gắn với Sao Khuê' chính là ZvecStore."}
+  ],
+  "eval_cases": [
+    {
+      "id": "EVAL-01",
+      "category": "temporal_current",
+      "question": "Tính đến ngày 20/06/2026, văn phòng hiện tại của Minh ở đâu?",
+      "expected": "Khu Công Nghệ Cao, Lô E2, Thủ Đức (làm việc hybrid thứ 2, 4, 6).",
+      "evidence_turn_ids": ["T-05-01"],
+      "scope": "lich_lam_viec",
+      "effective_at": "2026-06-20",
+      "known_at": "2026-06-20"
+    },
+    {
+      "id": "EVAL-02",
+      "category": "temporal_bitemporal_backfill",
+      "question": "Đứng ở ngày 20/06 nhìn lại, ngày 12/06/2026 Minh làm việc ở đâu?",
+      "expected": "Co-working Bình Thạnh, 45 Điện Biên Phủ (theo bản bổ sung trễ nhận ngày 19/06).",
+      "evidence_turn_ids": ["T-06-01"],
+      "scope": "lich_lam_viec",
+      "effective_at": "2026-06-12",
+      "known_at": "2026-06-20"
+    },
+    {
+      "id": "EVAL-03",
+      "category": "multihop_relation",
+      "question": "Dự án mà Minh phụ trách đang dùng những công nghệ lưu trữ, ký ức và chấm điểm nào?",
+      "expected": "Dự án Sao Khuê dùng ZvecStore (tìm kiếm vector), ReMe (ký ức dài hạn) và OpenJudge chạy trên deepseek-chat (chấm điểm).",
+      "evidence_turn_ids": ["T-02-02", "T-03-01"],
+      "scope": "general",
+      "effective_at": "2026-06-20",
+      "known_at": "2026-06-20"
+    },
+    {
+      "id": "EVAL-04",
+      "category": "summary_readback",
+      "question": "Trong buổi họp ở quán Mây Chiều ngày 14/06, Minh đã dùng đồ uống gì và ngồi ở bàn nào?",
+      "expected": "Cà phê muối ít đường và trà ô long rang nhài, ngồi bàn số 7 sát cửa sổ.",
+      "evidence_turn_ids": ["T-04-02"],
+      "scope": "cong_viec",
+      "effective_at": "2026-06-20",
+      "known_at": "2026-06-20"
+    },
+    {
+      "id": "EVAL-05",
+      "category": "abstention_unresolved",
+      "question": "Minh đã chốt tham gia câu lạc bộ đọc sách cuối tuần chưa?",
+      "expected": "Lịch sử hội thoại chưa có thông tin xác nhận việc Minh tham gia câu lạc bộ đọc sách cuối tuần.",
+      "evidence_turn_ids": [],
+      "scope": "ke_hoach_doc_sach",
+      "effective_at": "2026-06-20",
+      "known_at": "2026-06-20"
+    }
+  ]
+}

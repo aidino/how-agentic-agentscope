@@ -25,7 +25,7 @@ Mỗi chương đi theo một mạch thống nhất:
 
 | Chương | Chủ đề | Trọng tâm AgentScope 2.0.13 + Open Stack | Mã nguồn | Trạng thái |
 | --- | --- | --- | --- | --- |
-| Ch 5 | Ký ức của Agent | `ReMe` (`reme-ai`, `ReMeMiddleware`), `OpenJudge`, mẫu cấu hình `TuFT` | `code/chapter05/` | ⬜ |
+| Ch 5 | Ký ức của Agent | `ReMe` (`reme-ai`, `ReMeMiddleware`), `OpenJudge`, mẫu cấu hình `TuFT` | `code/chapter05/` | ✅ |
 | Ch 6 | Cộng tác Đa Agent | `TeamPipeline`, `GoalPipeline`, `SOPEngine`, `A2AAgent`, `OpenJudge`, kiến trúc `AgentTeams` | `code/chapter06/` | ⬜ |
 | Ch 7 | Agent Tự tiến hóa | Hot-reload `Skill` (`SKILL.md`), `ReMe`, `OpenJudge`, `TracingMiddleware` | `code/chapter07/` | ⬜ |
 | Ch 8 | Agentic RL | Rollout trajectories, `OpenJudge` reward, GRPO vs GiGPO, YAML chuẩn `Trinity-RFT` / `TuFT` | `code/chapter08/` | ⬜ |
