@@ -209,7 +209,7 @@ finally:
     await store.close()
 ```
 
-Mỗi thao tác đều mở và đóng kết nối `aiosqlite` trong block `async with` để không để treo luồng nền hay file descriptor. Khi khôi phục sau sự cố, hàm `load_agent_state()` dựng lại trực tiếp `AgentState` qua `AgentState.model_validate(...)`, giữ trọn vẹn tiếng Việt có dấu, lịch sử hội thoại, `tasks_context`, `permission_context` và `middle_context` (nơi `ReplyBudgetControlMiddleware` lưu chi phí token đã dùng).
+Mỗi thao tác đều mở và đóng kết nối `aiosqlite` với `PRAGMA busy_timeout=5000` (và `PRAGMA journal_mode=WAL` được bật cùng DDL/migration idempotent trong `initialize()` để an toàn ngay cả khi tệp DB bị thay thế bên ngoài). Hàm `record_operation()` ghi đơn điệu: một khi thao tác đã đạt trạng thái kết thúc `"completed"`, các lượt ghi muộn (`started`/`failed`) sẽ bị bỏ qua thay vì ghi đè kết quả; đồng thời hỗ trợ tham số tùy chọn `fencing_token` (so sánh với cột `attempt_version`) để từ chối worker cũ. Khi khôi phục sau sự cố, hàm `load_agent_state()` dựng lại trực tiếp `AgentState` qua `AgentState.model_validate(...)`, giữ trọn vẹn tiếng Việt có dấu, lịch sử hội thoại, `tasks_context`, `permission_context` và `middle_context` (nơi `ReplyBudgetControlMiddleware` lưu chi phí token đã dùng).
 
 #### Trụ cột 3 — Scheduler giới hạn slot & `TaskCreate`/`TaskUpdate` (`workbench/scheduler.py`)
 
@@ -249,10 +249,10 @@ budget_mw = build_reply_budget_middleware(
 | Nhóm route (`create_app`) | Ví dụ endpoint tiêu biểu | Vai trò hạ tầng |
 | --- | --- | --- |
 | **Health & Observability** | `GET /health`, `GET /background-tasks`, `GET /background-tasks/{task_id}` | Kiểm tra trạng thái từng component trong `app.state` và theo dõi tác vụ nền. |
-| **Sessions & Chat Queue** | `GET/POST /sessions/`, `GET /sessions/{id}/stream`, `POST /chat/submissions`, `POST /chat/queue/{id}/steer` | Quản lý phiên hội thoại, phát SSE realtime và chèn chỉ dẫn (*steering*) giữa chừng. |
-| **Scheduling & SOP** | `GET/POST /schedule/`, `GET/POST /sop/`, `POST /sop/{id}/runs`, `POST /sop/runs/{id}/verdict` | Chạy tác vụ định kỳ qua `APScheduler` và điều phối quy trình đa bước có nghiệm thu. |
+| **Sessions & Chat Queue** | `GET/POST /sessions/`, `GET /sessions/{session_id}/stream`, `POST /chat/submissions`, `POST /chat/queue/{item_id}/steer` | Quản lý phiên hội thoại, phát SSE realtime và chèn chỉ dẫn (*steering*) giữa chừng. |
+| **Scheduling & SOP** | `GET/POST /schedule/`, `GET/POST /sop/`, `POST /sop/{sop_id}/runs`, `POST /sop/runs/{sop_run_id}/verdict` | Chạy tác vụ định kỳ qua `APScheduler` và điều phối quy trình đa bước có nghiệm thu. |
 | **Workspace, MCP & Skills** | `GET /workspace/files`, `POST /workspace/files/download-token`, `GET/POST /workspace/mcp`, `GET /hub/skill` | Duyệt/tải tệp qua token ký số, gắn MCP và cài Skill theo workspace. |
-| **Knowledge Base & Channels** | `GET/POST /knowledge_bases/`, `POST /knowledge_bases/{id}/search`, `GET/POST /channels/`, `POST /realtime/sessions/{id}/offer` | Nền tảng RAG, kết nối bot đa kênh (DingTalk/Feishu/Discord) và WebRTC realtime. |
+| **Knowledge Base & Channels** | `GET/POST /knowledge_bases/`, `POST /knowledge_bases/{knowledge_base_id}/search`, `GET/POST /channels/`, `POST /realtime/sessions/{session_id}/offer` | Nền tảng RAG, kết nối bot đa kênh (DingTalk/Feishu/Discord) và WebRTC realtime. |
 
 ### 4.3. Chạy 4 bài lab và kiểm thử
 
@@ -266,7 +266,7 @@ uv run python -m chapter10.labs.lab10_2_durable_checkpoint
 uv run python -m chapter10.labs.lab10_3_concurrent_scheduler
 uv run python -m chapter10.labs.lab10_4_budget_and_service
 
-# Kiểm thử offline (7 test, 0 token) & live DeepSeek (3 kịch bản)
+# Kiểm thử offline (9 test, 0 token) & live DeepSeek (3 kịch bản)
 uv run pytest code/chapter10/tests/test_ch10_offline.py -v
 uv run pytest code/chapter10/tests/ -v -s
 ```
@@ -280,9 +280,9 @@ Mọi tệp đầu ra tạm (`*.db`, sandbox, JSON trace) đều ghi dưới `co
 ### 5.1. Kết quả 4 bài Lab cục bộ (`outputs/lab10_*.json`)
 
 1. **Lab 10-1 — Cách ly hai `BubblewrapWorkspace` trùng tên `orders.csv`:**
-   - Workspace `weekday`: `paid_count = 2`, `paid_total = "200000.75"`; `peer_read_blocked = true`, `host_secret_read_blocked = true`, `host_write_blocked = true`.
-   - Workspace `weekend`: `paid_count = 2`, `paid_total = "500000.75"`; cả 3 phép thử vượt biên đều `true`.
-   - Điểm mấu chốt: **tính đúng số tiền không chứng minh đã cách ly**; phải kiểm chứng cả ba chốt chặn đọc chéo workspace, đọc bí mật máy chủ và ghi ra ngoài sandbox.
+   - Workspace `weekday`: `paid_count = 2`, `paid_total = "200000.75"`; `peer_read_blocked = true`, `host_secret_read_blocked = true`, `symlink_escape_blocked = true`, `host_network_blocked = true`, `host_write_blocked = true`.
+   - Workspace `weekend`: `paid_count = 2`, `paid_total = "500000.75"`; cả 5 phép thử vượt biên đều `true`.
+   - Điểm mấu chốt: **tính đúng số tiền không chứng minh đã cách ly**; phải kiểm chứng đủ cả đọc chéo workspace, đọc bí mật máy chủ, symlink trỏ ra ngoài `work_dir`, kết nối loopback host (`share_net=False`) và ghi ra ngoài sandbox.
 
 2. **Lab 10-2 — Phục hồi SQLite trước vs sau khi lưu kết quả:**
    - `case-crash-after-save`: `op_status = "completed"` → `recovery_decision = "reuse_saved_result"`, tái sử dụng `{"file": "append_log.txt", "lines": 1}` mà không chạy lại tool.
@@ -329,10 +329,10 @@ Mọi tệp đầu ra tạm (`*.db`, sandbox, JSON trace) đều ghi dưới `co
 
 ### 5.1b. Kiểm chứng hồi quy & tích hợp cuối cùng
 
-Toàn bộ bộ kiểm thử offline của Chương 10 (`7` test) đạt **`7 passed`** (cộng `3` kịch bản live DeepSeek trong `test_ch10_live.py`). Bộ hồi quy offline trên toàn bộ 10 chương cộng gói `shared` đạt **`93 passed, 2 deselected` (0 warning)** với lệnh:
+Toàn bộ bộ kiểm thử offline của Chương 10 (`9` test) đạt **`9 passed`** (cộng `3` kịch bản live DeepSeek trong `test_ch10_live.py`). Bộ hồi quy offline trên toàn bộ 11 bộ kiểm thử (`shared` + Chương 1–10) đạt **`134 passed, 1 deselected` (0 warning)** với lệnh:
 
 ```bash
-uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -k "not live" -v
+uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -k "not test_live_deepseek_smoke" -v
 ```
 
 ### 5.2. Trace thực tế với DeepSeek API (`code/chapter10/tests/test_ch10_live.py`)
@@ -357,6 +357,7 @@ Khi nâng cấp từ *Agent Workbench* đơn tiến trình trên máy cá nhân 
 - **Blob Store cho tài liệu RAG:** Thay `LocalBlobStore` (ghi `./blobs` cục bộ) bằng **`S3BlobStore`** (`agentscope.app.rag.blob_store`) để mọi API node và indexing worker dùng chung một kho đối tượng.
 - **Khóa ký `download_secret` & `allowed_stdio_commands`:** Đặt tường minh **`download_secret`** (giống nhau trên mọi replica) thay vì để `create_app` sinh ngẫu nhiên mỗi tiến trình — nếu không, token tải tệp từ node A sẽ bị node B từ chối. Giới hạn **`allowed_stdio_commands`** theo whitelist hẹp (hoặc `[]`) để chặn đăng ký MCP stdio tùy ý chạy mã dưới quyền OS user của server.
 - **Xác thực người dùng thật:** Header **`X-User-ID`** hiện tại chỉ là cơ chế định danh tạm thời cho phát triển/nội bộ; trên production bắt buộc thay thế hoặc đặt sau gateway JWT/OAuth xác thực chặt quyền sở hữu từng tài nguyên (`ResourceAccessPolicyBase`).
+- **Cảnh báo Production — `GET /health` bắt buộc header `X-User-ID`:** Trên `agentscope==2.0.13`, endpoint `GET /health` yêu cầu header `X-User-ID` (trả `422` thiếu header `x-user-id`, hoặc `401/422` nếu đứng sau auth gateway). Nếu triển khai sau Kubernetes liveness/readiness probe hoặc Nginx/ALB mà không cấu hình `httpHeaders: [{name: X-User-ID, value: healthcheck}]` (hoặc không gắn một route `/healthz` công khai trước middleware xác thực), cụm sẽ bị `CrashLoopBackOff` hoặc tự rút toàn bộ pod khỏe mạnh ra khỏi load balancer!
 - **Phân vai Worker (Web UI, Channels, Scheduler, Indexing):**
   - `create_app` phơi sẵn SSE `/sessions/{session_id}/stream`, hàng đợi `/chat/queue` và AG-UI protocol (`ag-ui-protocol`) để gắn Web UI.
   - Khi chạy nhiều replica, đặt **`enable_channel_worker=False`** trên API node (tránh trùng kết nối bot DingTalk/Feishu/Discord) và chỉ bật **`enable_scheduler=True`** trên **đúng 1 node leader** vì `APScheduler` jobstore mặc định nằm trong RAM.
@@ -404,7 +405,7 @@ Với cụm một máy chủ Linux không dùng Kubernetes, có thể hoán đ�
 
 ### Các bẫy thường gặp
 
-1. **Dùng `BubblewrapWorkspace` mà nhầm là cô lập mạng:** Như docstring nguồn đã cảnh báo, MCP gateway mode bắt buộc `share_net=True`. Muốn chặn mạng hoàn toàn khi chạy code không tin cậy, dùng `BubblewrapBackend(..., share_net=False)` hoặc container/microVM có `network_policy` riêng.
+1. **Dùng `BubblewrapWorkspace` mà nhầm là cô lập mạng:** Như docstring nguồn đã cảnh báo, gọi trực tiếp `await ws.initialize()` trên `BubblewrapWorkspace(..., share_net=True)` giữ nguyên kết nối tới mạng host — bao gồm cả loopback `127.0.0.1` lẫn địa chỉ cloud metadata `169.254.169.254`. Muốn cắt mạng hoàn toàn khi chạy code không tin cậy, dùng `BubblewrapBackend(..., share_net=False)` (`sandbox_backend_context(ws, share_net=False)`) hoặc container/microVM có `network_policy` riêng.
 2. **Quên mở `lifespan_context` trong test ASGI:** Gọi `httpx.AsyncClient(transport=ASGITransport(app=app))` trực tiếp sẽ bỏ qua `lifespan`, khiến `/health` trả `503 not_ready`.
 3. **Tin vào bộ đếm ngân sách trong RAM:** Khi tiến trình khởi động lại, biến đếm RAM về 0 khiến người dùng/vòng lặp vô tình được "cấp thêm" ngân sách; luôn lưu `attempts_used` và `deadline_at` cố định vào DB và trừ nguyên tử trong cùng transaction.
 4. **Tính speedup sai mẫu số:** Khi so sánh hai cấu hình concurrency, luôn tính tỷ lệ hoàn thành đúng hạn (`on_time_rate`) trên **tổng số tác vụ đã gửi** (bao gồm cả tác vụ lỗi/cạn ngân sách trong mẫu số).

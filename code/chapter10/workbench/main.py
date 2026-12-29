@@ -41,19 +41,17 @@ async def run_workbench_demo(base_dir: Path | None = None) -> dict[str, object]:
     ws = create_safe_workspace(sandbox_dir, prefer_bubblewrap=True)
     async with sandbox_backend_context(ws) as backend:
         cwd = await backend.getcwd()
-        res = await backend.exec_shell(
-            [
-                "python3",
-                "-c",
-                (
-                    "import csv; "
-                    f"rows=list(csv.DictReader(open('{cwd}/input.csv'))); "
-                    "total=sum(int(r['amount']) for r in rows if r['status']=='paid'); "
-                    f"open('{cwd}/summary.txt','w').write(f'tong_da_thanh_toan={{total}}\\n'); "
-                    "print(total)"
-                ),
-            ],
+        script = (
+            "import csv, pathlib, sys\n"
+            "base = pathlib.Path(sys.argv[1])\n"
+            "with (base / 'input.csv').open(encoding='utf-8') as f:\n"
+            "    rows = list(csv.DictReader(f))\n"
+            "total = sum(int(r['amount']) for r in rows if r['status'] == 'paid')\n"
+            "with (base / 'summary.txt').open('w', encoding='utf-8') as out:\n"
+            "    out.write(f'tong_da_thanh_toan={total}\\n')\n"
+            "print(total)\n"
         )
+        res = await backend.exec_shell(["python3", "-c", script, cwd])
         assert res.ok(), res.stderr.decode("utf-8", errors="replace")
         sandbox_total = int(res.stdout.decode("utf-8").strip())
 

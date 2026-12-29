@@ -46,8 +46,12 @@ def create_safe_workspace(
     Lưu ý quan trọng trên `agentscope==2.0.13`:
     - `BubblewrapWorkspace.initialize()` bootstrap một venv MCP gateway bên trong sandbox
       (tải `uv`, `ripgrep`, `agentscope` qua mạng) và bắt buộc `share_net=True`.
-    - Khi chỉ cần thực thi lệnh/tệp cô lập cục bộ không phụ thuộc mạng, dùng
-      `sandbox_backend_context(workspace, share_net=False)` để lấy `BubblewrapBackend` trực tiếp.
+    - **Cảnh báo bảo mật mạng:** Gọi trực tiếp `await ws.initialize()` trên
+      `BubblewrapWorkspace(..., share_net=True)` sẽ giữ nguyên kết nối tới mạng host
+      (bao gồm loopback `127.0.0.1` và địa chỉ cloud metadata `169.254.169.254`). Khi chỉ cần
+      thực thi lệnh/tệp cô lập cục bộ không phụ thuộc mạng, dùng
+      `sandbox_backend_context(workspace, share_net=False)` để lấy `BubblewrapBackend` với
+      network namespace tách biệt (`--unshare-all`).
     - Không tự ý tạo sẵn thư mục `.bwrap-cache` khi chưa cần; chỉ khi truyền tường minh
       `host_cache_dir` thì đường dẫn đó mới được chuyển tiếp cho `BubblewrapWorkspace` và
       `sandbox_backend_context()` (tạo thư mục tại thời điểm thực sự khởi chạy sandbox).
@@ -84,6 +88,9 @@ async def sandbox_backend_context(
     `/workspace` mà không cần tải `uv`/`ripgrep` qua mạng. Mặc định `share_net=False` để cô lập
     cả network namespace (`--unshare-all`). Khi bỏ trống `host_cache_dir`, kế thừa đúng
     `host_cache_dir` đã cấu hình trên `BubblewrapWorkspace` (nếu có).
+
+    Lưu ý tương thích: hàm này đọc thuộc tính nội bộ (private)
+    `BubblewrapWorkspace._host_cache_dir_input`, được ghim theo `agentscope==2.0.13`.
     """
     if isinstance(workspace, BubblewrapWorkspace):
         host_workdir = Path(workspace.host_workdir).resolve()

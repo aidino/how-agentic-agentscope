@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import aiosqlite
 
@@ -40,12 +41,22 @@ class SQLiteStateStore:
     async def __aexit__(self, *_: object) -> None:
         await self.close()
 
-    async def initialize(self) -> None:
-        """Tạo schema SQLite nếu chưa tồn tại (idempotent)."""
-        if self._initialized and self.db_path.exists():
-            return
+    @asynccontextmanager
+    async def _connect(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Mở kết nối SQLite với `busy_timeout=5000` ms để tránh lỗi khóa tức thời."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000;")
+            yield db
+
+    async def initialize(self) -> None:
+        """Bật WAL, tạo schema SQLite và migration cột nếu thiếu (luôn idempotent).
+
+        Không bỏ qua DDL chỉ dựa vào cờ `self._initialized` để đảm bảo an toàn cả khi
+        tệp DB bên ngoài bị thay thế bằng tệp rỗng hoặc phiên bản schema cũ hơn.
+        """
+        async with self._connect() as db:
+            await db.execute("PRAGMA journal_mode=WAL;")
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS agent_states (
@@ -62,11 +73,19 @@ class SQLiteStateStore:
                     op_id TEXT NOT NULL,
                     status TEXT NOT NULL,
                     result_json TEXT,
+                    attempt_version INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (session_id, op_id)
                 )
                 """
             )
+            async with db.execute("PRAGMA table_info(operation_ledger)") as cursor:
+                columns = {str(row[1]) for row in await cursor.fetchall()}
+            if "attempt_version" not in columns:
+                await db.execute(
+                    "ALTER TABLE operation_ledger "
+                    "ADD COLUMN attempt_version INTEGER NOT NULL DEFAULT 0"
+                )
             await db.commit()
         self._initialized = True
 
@@ -76,7 +95,7 @@ class SQLiteStateStore:
             raise ValueError("session_id không được để trống.")
         await self.initialize()
         payload = json.dumps(state, ensure_ascii=False)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             await db.execute(
                 """
                 INSERT INTO agent_states (session_id, state_json, updated_at)
@@ -92,7 +111,7 @@ class SQLiteStateStore:
     async def load_state(self, session_id: str) -> dict[str, Any] | None:
         """Đọc snapshot trạng thái theo `session_id`, trả `None` nếu chưa có."""
         await self.initialize()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             async with db.execute(
                 "SELECT state_json FROM agent_states WHERE session_id = ?",
                 (session_id,),
@@ -105,7 +124,7 @@ class SQLiteStateStore:
     async def list_sessions(self) -> list[str]:
         """Liệt kê tất cả `session_id` đang lưu, sắp xếp mới nhất trước."""
         await self.initialize()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             async with db.execute(
                 "SELECT session_id FROM agent_states ORDER BY updated_at DESC, session_id ASC"
             ) as cursor:
@@ -115,7 +134,7 @@ class SQLiteStateStore:
     async def delete_session(self, session_id: str) -> bool:
         """Xóa snapshot và sổ cái thao tác thuộc `session_id`."""
         await self.initialize()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             cursor = await db.execute(
                 "DELETE FROM agent_states WHERE session_id = ?",
                 (session_id,),
@@ -144,36 +163,67 @@ class SQLiteStateStore:
         op_id: str,
         status: str,
         result: dict[str, Any] | None = None,
-    ) -> None:
-        """Ghi nhận trạng thái từng thao tác công cụ (`started`, `completed`, `needs_review`...)."""
+        *,
+        fencing_token: int | None = None,
+    ) -> bool:
+        """Ghi nhận đơn điệu trạng thái thao tác công cụ (`completed` là bất biến).
+
+        Trả về `True` nếu bản ghi được thêm/cập nhật, `False` nếu bị bỏ qua vì bản ghi đã
+        đạt trạng thái kết thúc `"completed"` hoặc `fencing_token` cũ hơn `attempt_version`.
+        """
         if status not in _VALID_OP_STATUSES:
             raise ValueError(
                 f"Trạng thái operation không hợp lệ: {status!r}. "
                 f"Chấp nhận: {sorted(_VALID_OP_STATUSES)}"
             )
+        if fencing_token is not None and fencing_token < 0:
+            raise ValueError(f"fencing_token phải >= 0, nhận {fencing_token!r}.")
         await self.initialize()
         result_json = json.dumps(result, ensure_ascii=False) if result is not None else None
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
-                """
-                INSERT INTO operation_ledger (session_id, op_id, status, result_json, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(session_id, op_id) DO UPDATE SET
-                    status = excluded.status,
-                    result_json = excluded.result_json,
-                    updated_at = excluded.updated_at
-                """,
-                (session_id, op_id, status, result_json, _utc_now_iso()),
-            )
+        now = _utc_now_iso()
+        async with self._connect() as db:
+            if fencing_token is None:
+                cursor = await db.execute(
+                    """
+                    INSERT INTO operation_ledger (
+                        session_id, op_id, status, result_json, attempt_version, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, 0, ?)
+                    ON CONFLICT(session_id, op_id) DO UPDATE SET
+                        status = excluded.status,
+                        result_json = excluded.result_json,
+                        updated_at = excluded.updated_at
+                    WHERE operation_ledger.status != 'completed'
+                    """,
+                    (session_id, op_id, status, result_json, now),
+                )
+            else:
+                cursor = await db.execute(
+                    """
+                    INSERT INTO operation_ledger (
+                        session_id, op_id, status, result_json, attempt_version, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id, op_id) DO UPDATE SET
+                        status = excluded.status,
+                        result_json = excluded.result_json,
+                        attempt_version = excluded.attempt_version,
+                        updated_at = excluded.updated_at
+                    WHERE operation_ledger.status != 'completed'
+                      AND excluded.attempt_version >= operation_ledger.attempt_version
+                    """,
+                    (session_id, op_id, status, result_json, fencing_token, now),
+                )
             await db.commit()
+            return cursor.rowcount > 0
 
     async def get_operation(self, session_id: str, op_id: str) -> dict[str, Any] | None:
         """Truy vấn trạng thái đã lưu của một thao tác để quyết định tái sử dụng hay đối soát."""
         await self.initialize()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self._connect() as db:
             async with db.execute(
                 """
-                SELECT status, result_json, updated_at
+                SELECT status, result_json, attempt_version, updated_at
                 FROM operation_ledger
                 WHERE session_id = ? AND op_id = ?
                 """,
@@ -187,7 +237,8 @@ class SQLiteStateStore:
             "op_id": op_id,
             "status": str(row[0]),
             "result": json.loads(row[1]) if row[1] is not None else None,
-            "updated_at": str(row[2]),
+            "attempt_version": int(row[2]),
+            "updated_at": str(row[3]),
         }
 
     async def close(self) -> None:

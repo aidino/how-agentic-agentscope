@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import AsyncGenerator
 
+import aiosqlite
 import httpx
 import pytest
 
@@ -155,6 +159,140 @@ async def test_bubblewrap_and_local_fallback(
         )
         assert not write_res.ok()
         assert not escape_target.exists()
+
+
+@pytest.mark.asyncio
+async def test_bubblewrap_network_and_symlink_isolation(tmp_path: Path) -> None:
+    """BubblewrapBackend(share_net=False) chặn kết nối loopback host và chặn symlink escape."""
+    if shutil.which("bwrap") is None:
+        pytest.skip("Host không có /usr/bin/bwrap để kiểm chứng cô lập mạng & symlink.")
+
+    work_dir = tmp_path / "sandbox_work"
+    outside_dir = tmp_path / "outside_host"
+    work_dir.mkdir(parents=True)
+    outside_dir.mkdir(parents=True)
+    secret_file = outside_dir / "host_secret.txt"
+    secret_file.write_text("TOP-SECRET-HOST-TOKEN", encoding="utf-8")
+    escape_link = work_dir / "leak_link.txt"
+    escape_link.symlink_to(secret_file)
+
+    class _OkHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"host-loopback-ok")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _OkHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Xác nhận server loopback trên host thật sự phản hồi trước khi kiểm tra trong sandbox
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2.0) as resp:
+            assert resp.read() == b"host-loopback-ok"
+
+        ws = create_safe_workspace(work_dir, prefer_bubblewrap=True)
+        assert isinstance(ws, BubblewrapWorkspace)
+        async with sandbox_backend_context(ws, share_net=False) as backend:
+            net_probe = await backend.exec_shell(
+                [
+                    "python3",
+                    "-c",
+                    (
+                        "import socket, sys; "
+                        "s = socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=1.5); "
+                        "s.close()"
+                    ),
+                    str(port),
+                ]
+            )
+            assert not net_probe.ok(), "Network namespace phải cô lập loopback host!"
+
+            symlink_probe = await backend.exec_shell(
+                [
+                    "python3",
+                    "-c",
+                    "print(open('/workspace/leak_link.txt', encoding='utf-8').read())",
+                ]
+            )
+            assert not symlink_probe.ok(), "Symlink trỏ ra ngoài work_dir phải bị chặn!"
+            assert b"TOP-SECRET-HOST-TOKEN" not in symlink_probe.stdout
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_operation_ledger_monotonic_and_wal(tmp_path: Path) -> None:
+    """SQLite dùng WAL, chặn ghi đè `completed`, từ chối fencing_token cũ & chịu được thay DB."""
+    db_path = tmp_path / "ledger.db"
+    store = SQLiteStateStore(db_path)
+    try:
+        await store.initialize()
+        async with aiosqlite.connect(db_path) as db:
+            async with db.execute("PRAGMA journal_mode;") as cursor:
+                row = await cursor.fetchone()
+        assert row is not None and str(row[0]).lower() == "wal"
+
+        # Ghi nhận started (token=2), từ chối worker cũ (token=1)
+        assert await store.record_operation("s1", "pay-01", "started", fencing_token=2) is True
+        assert (
+            await store.record_operation(
+                "s1",
+                "pay-01",
+                "failed",
+                result={"error": "stale"},
+                fencing_token=1,
+            )
+            is False
+        )
+        op_mid = await store.get_operation("s1", "pay-01")
+        assert op_mid is not None and op_mid["status"] == "started"
+        assert op_mid["attempt_version"] == 2
+
+        # Hoàn tất với result={"amount": 100}; sau đó mọi cập nhật về started/failed đều bị chặn
+        assert (
+            await store.record_operation(
+                "s1",
+                "pay-01",
+                "completed",
+                result={"amount": 100},
+                fencing_token=2,
+            )
+            is True
+        )
+        assert await store.record_operation("s1", "pay-01", "started", result=None) is False
+        assert (
+            await store.record_operation(
+                "s1",
+                "pay-01",
+                "failed",
+                result={"error": "late"},
+                fencing_token=99,
+            )
+            is False
+        )
+        op_final = await store.get_operation("s1", "pay-01")
+        assert op_final is not None
+        assert op_final["status"] == "completed"
+        assert op_final["result"] == {"amount": 100}
+
+        # Giả lập DB bên ngoài bị thay thế bằng tệp rỗng -> store vẫn tự tạo lại schema + WAL
+        db_path.unlink()
+        db_path.touch()
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(f"{db_path}{suffix}")
+            if sidecar.exists():
+                sidecar.unlink()
+        assert await store.record_operation("s2", "op-new", "completed", {"ok": True}) is True
+        op_new = await store.get_operation("s2", "op-new")
+        assert op_new is not None and op_new["result"] == {"ok": True}
+    finally:
+        await store.close()
 
 
 @pytest.mark.asyncio
