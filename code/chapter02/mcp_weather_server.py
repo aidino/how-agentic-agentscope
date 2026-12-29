@@ -7,6 +7,7 @@ các bản tin JSON-RPC của MCP.
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -76,6 +77,13 @@ _SIMULATED_FORECASTS: dict[str, list[dict[str, Any]]] = {
 }
 
 
+def _normalize_city_key(name: str) -> str:
+    """Chuẩn hóa tên thành phố: hạ chữ thường, bỏ dấu tiếng Việt (kể cả đ/Đ) và khoảng trắng."""
+    decomposed = unicodedata.normalize("NFD", name.strip().lower().replace("đ", "d"))
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return "".join(stripped.split())
+
+
 @server.tool(
     annotations=ToolAnnotations(
         read_only_hint=True,
@@ -103,11 +111,13 @@ def get_weather_forecast(city: str, days: int = 3) -> dict[str, Any]:
             "hint": "Truyền days=3 cho chuyến đi 3 ngày 2 đêm.",
         }
 
-    key = cleaned_city.lower()
-    if "da lat" in key:
+    normalized = _normalize_city_key(cleaned_city)
+    if "dalat" in normalized:
         key = "đà lạt"
-    elif "ha noi" in key:
+    elif "hanoi" in normalized:
         key = "hà nội"
+    else:
+        key = cleaned_city.lower()
 
     series = _SIMULATED_FORECASTS.get(key)
     if series is None:
@@ -129,6 +139,7 @@ def get_weather_forecast(city: str, days: int = 3) -> dict[str, Any]:
             "cần kiểm tra dự báo thời tiết thực tế trước khi khởi hành."
         ),
         "days_requested": days,
+        "days_returned": len(forecast),
         "daily_forecast": forecast,
     }
 

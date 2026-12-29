@@ -17,7 +17,7 @@ Thư mục này nâng cấp **Travel Assistant v1** (Chương 1) thành **Agent 
 | `labs/lab2_3_mcp_connection.py` | Lab 2-3 (offline + `--live`): kết nối `MCPClient` + `StdioMCPConfig`, so sánh `trust_annotations=False` vs `True`. |
 | `labs/lab2_4_skill_adoption.py` | Lab 2-4 (offline + `--live`): progressive disclosure với `LocalSkillLoader` (`scan_subdir=True`) và công cụ native `Skill`. |
 | `labs/lab2_5_tool_visibility.py` | Lab 2-5 (offline + `--live`): đo token schema (`cl100k_base`) và trace DeepSeek giữa full catalog vs `ToolGroup` + `ResetTools`. |
-| `tests/test_ch02_offline.py` | 6 kiểm thử offline (0 token): recovery middleware, skill loader, tool group toggle, permission engine (`DEFAULT` & `DONT_ASK`), StdIO MCP handshake (`trust_annotations=False`), optimistic lock & idempotency. |
+| `tests/test_ch02_offline.py` | 11 kiểm thử offline (0 token): recovery middleware, skill loader, tool group toggle, permission engine (`DEFAULT` & `DONT_ASK`), StdIO MCP handshake (`trust_annotations=False`), optimistic lock & idempotency, `plan_dir` mặc định, vòng đời MCP console, chặn thư mục/null-byte/UTF-8 lỗi, lọc `area` bảo tàng, chuẩn hóa tên thành phố & `days_returned`. |
 | `tests/test_ch02_live.py` | 3 kịch bản live với DeepSeek API: tự sửa tham số từ lỗi kiểm soát, tra thời tiết qua MCP để chỉnh lịch, nạp `SKILL.md` + đối chiếu `ToolGroup` vs full catalog. |
 
 ## Cách chạy

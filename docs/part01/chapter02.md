@@ -20,7 +20,7 @@ Sau chương này, bạn sẽ sở hữu và hiểu tận gốc:
 - **`travel_assistant` v2** xây trực tiếp bằng các primitive native của `agentscope==2.0.13` (không che API sau wrapper).
 - **1 local StdIO MCP server** (`mcp_weather_server.py`) dùng `MCPServer` của `mcp==2.4.1`, kèm đối chiếu bảo mật `trust_annotations=False` vs `True`.
 - **2 Agent Skill (`SKILL.md`)** nạp theo kiểu *progressive disclosure* (`vietnam-itinerary` và `budget-audit`).
-- **5 bài thực hành đối chiếu (`lab2_1`–`lab2_5`)**, 6 kiểm thử offline (0 token) và 3 kịch bản live DeepSeek chạy thật cùng phân tích trace chi tiết.
+- **5 bài thực hành đối chiếu (`lab2_1`–`lab2_5`)**, 11 kiểm thử offline (0 token) và 3 kịch bản live DeepSeek chạy thật cùng phân tích trace chi tiết.
 
 ---
 
@@ -220,7 +220,7 @@ Toàn bộ API dưới đây đã được **kiểm chứng trực tiếp trong 
 
 3. **Cảnh báo bảo mật mặc định của `MCPClient` (`agentscope/mcp/_mcp_client.py`):**
    **`trust_annotations` mặc định là `True`!** Khi giữ mặc định, bất kỳ MCP server nào tự gắn `ToolAnnotations(read_only_hint=True)` đều được `MCPTool` tin tưởng gán `self.is_read_only = True`, kéo theo Bước 3 tự động `ALLOW` ở mọi mode — kể cả `EXPLORE` và `DONT_ASK`! Đặt `trust_annotations=False` buộc hệ thống bỏ qua annotation tự khai báo và đòi `PermissionRule` allowlist tường minh. Ngoài ra:
-   - `StdioMCPConfig` **bắt buộc `is_stateful=True`** (cấu hình sai sẽ ném `ValueError` ở `model_post_init`).
+   - **`MCPClient`** khai báo trường bắt buộc `is_stateful` (không nằm trên `StdioMCPConfig`) và kiểm tra trong `MCPClient.model_post_init`: với kết nối STDIO MCP (`mcp_config.type == "stdio_mcp"`), bắt buộc truyền `is_stateful=True` (nếu `False` sẽ ném `ValueError`).
    - `MCPClient.name` phải khớp regex `^[a-zA-Z0-9_-]+$`, và tên tool phía server nếu có dấu chấm/hai chấm sẽ bị thay bằng `"x"` để tránh va chạm ký tự phân cách `__`.
 
 4. **Thay đổi quan trọng của `mcp==2.4.1`:**
@@ -248,7 +248,7 @@ Toàn bộ API dưới đây đã được **kiểm chứng trực tiếp trong 
 | [`labs/lab2_3_mcp_connection.py`](../../code/chapter02/labs/lab2_3_mcp_connection.py) | Bắt tay StdIO MCP, đối chiếu `trust_annotations=False` vs `True` (hỗ trợ `--live`). |
 | [`labs/lab2_4_skill_adoption.py`](../../code/chapter02/labs/lab2_4_skill_adoption.py) | Kiểm tra progressive disclosure với `LocalSkillLoader` & công cụ `Skill` (hỗ trợ `--live`). |
 | [`labs/lab2_5_tool_visibility.py`](../../code/chapter02/labs/lab2_5_tool_visibility.py) | Đo token JSON Schema (`cl100k_base`) & so sánh trace DeepSeek full vs `ToolGroup` (hỗ trợ `--live`). |
-| [`tests/`](../../code/chapter02/tests/) | 6 test offline (`test_ch02_offline.py`) + 3 kịch bản live DeepSeek (`test_ch02_live.py`). |
+| [`tests/`](../../code/chapter02/tests/) | 11 test offline (`test_ch02_offline.py`) + 3 kịch bản live DeepSeek (`test_ch02_live.py`). |
 
 ### 4.2. Trích đoạn cài đặt cốt lõi (không che API AgentScope)
 
@@ -426,6 +426,8 @@ Kết nối `mcp_weather_server.py` qua `StdioMCPConfig` (`trust_annotations=Fal
 
 **So sánh hai lần chạy cùng một prompt trên DeepSeek (`budget-audit` + `estimate_budget` + gợi ý quán cà phê trú mưa):**
 
+> *Nguồn trace:* Bảng Live 3A vs 3B dưới đây được ghi nhận từ `uv run pytest code/chapter02/tests/test_ch02_live.py -k skill_loading -v -s` (prompt yêu cầu nạp `budget-audit`, chạy `estimate_budget` và gợi ý quán cà phê trú mưa). Lệnh `uv run python -m chapter02.labs.lab2_5_tool_visibility --live` dùng một prompt khác gọn hơn (chỉ gợi ý quán cà phê trú mưa + phương án di chuyển sân bay Liên Khương về trung tâm), nên số lượt và danh sách tool call thực tế sẽ khác bảng này.
+
 | Chỉ số | Live 3A: Full Catalog | Live 3B: Grouped (`ResetTools`) |
 | --- | --- | --- |
 | Số lượt gọi LLM (`turns`) | **2** | 4 |
@@ -457,6 +459,7 @@ Kết nối `mcp_weather_server.py` qua `StdioMCPConfig` (`trust_annotations=Fal
 ### Các bẫy thường gặp
 - **Dùng `BYPASS` nhầm cho cron job:** `PermissionMode.BYPASS` bỏ qua cả những safety `ASK` gắn cờ `bypass_immune=True` (như ghi vào `~/.bashrc` hay lệnh nguy hiểm). Chỉ dùng `BYPASS` trong container/VM đã cô lập hoàn toàn (Chương 10).
 - **Ngộ nhận `threading.Lock` bảo vệ đa tiến trình:** `SavePlanTool` chỉ khóa an toàn giữa các task trong **một process Python** và chống file cụt nhờ `os.replace`. Khi chạy nhiều container/worker, phải chuyển sang transaction DB hoặc conditional write (ETag trên S3/GCS).
+- **Giới hạn lưu trữ trong RAM & thiếu `fsync` của bản demo:** `BookStayTool._store` chỉ lưu trong bộ nhớ tiến trình (restart process sẽ mất các `idempotency_key` cũ; production cần lưu Redis hoặc ràng buộc unique trong SQL). Ngoài ra, `os.replace` đảm bảo đổi tên nguyên tử trong filesystem nhưng chưa gọi `fsync` lên file tạm và thư mục cha, nên chưa bảo toàn tuyệt đối nếu mất điện đột ngột.
 - **Đóng `MCPClient` quá sớm sau `list_tools()`:** Sau khi lấy danh sách tool, mọi lệnh `tools/call` vẫn cần dùng chung phiên StdIO đó. Luôn giữ client kết nối đến hết vòng lặp `Agent`.
 - **Viết `FastMCP` trên `mcp>=2.0`:** Gây `ModuleNotFoundError: No module named 'mcp.server.fastmcp'`; đổi sang `from mcp.server.mcpserver import MCPServer`.
 

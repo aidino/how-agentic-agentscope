@@ -13,9 +13,12 @@ from agentscope.skill import LocalSkillLoader
 from agentscope.state import AgentState
 from agentscope.tool import FunctionTool, ParamsBase, ToolChunk, ToolResponse
 
+from chapter02.mcp_weather_server import get_weather_forecast
 from chapter02.travel_assistant.harness import (
     DEFAULT_DATA_DIR,
     DEFAULT_SKILLS_DIR,
+    LookupMuseumsTool,
+    ReadPlanTool,
     RecoveryToolMiddleware,
     SavePlanTool,
     build_harness_toolkit,
@@ -420,3 +423,92 @@ async def test_console_helper_wires_and_closes_mcp(monkeypatch) -> None:
         await ch02_main.run_harness_console(use_mcp=True)
     client_err: MCPClient = captured["client"]  # type: ignore[assignment]
     assert client_err.is_connected is False
+
+
+async def test_plan_tools_reject_directory_null_byte_and_bad_utf8(tmp_path: Path) -> None:
+    """ReadPlanTool/SavePlanTool từ chối thư mục ('.'), null byte ('\\x00') và bắt lỗi UTF-8."""
+    middlewares = [RecoveryToolMiddleware()]
+    read_tool = ReadPlanTool(plan_dir=tmp_path, middlewares=middlewares)
+    save_tool = SavePlanTool(plan_dir=tmp_path, middlewares=middlewares)
+    (tmp_path / "subdir").mkdir()
+
+    for bad_name in (".", "subdir", "bad\x00name.md"):
+        r_chunks = [c async for c in await read_tool(name=bad_name)]
+        r_data = json.loads(r_chunks[-1].content[0].text)
+        assert r_chunks[-1].state == ToolResultState.ERROR
+        assert r_data["ok"] is False
+        assert r_data["error"] == "path_rejected"
+
+        s_chunks = [
+            c
+            async for c in await save_tool(
+                name=bad_name,
+                text="# Test\n",
+                expected_version="missing",
+            )
+        ]
+        s_data = json.loads(s_chunks[-1].content[0].text)
+        assert s_chunks[-1].state == ToolResultState.ERROR
+        assert s_data["ok"] is False
+        assert s_data["error"] == "path_rejected"
+
+    bad_utf8 = tmp_path / "corrupt.md"
+    bad_utf8.write_bytes(b"\xff\xfe\x00invalid")
+    r_bad = [c async for c in await read_tool(name="corrupt.md")]
+    r_bad_data = json.loads(r_bad[-1].content[0].text)
+    assert r_bad[-1].state == ToolResultState.ERROR
+    assert r_bad_data["error"] == "decode_error"
+
+    s_bad = [
+        c
+        async for c in await save_tool(
+            name="corrupt.md",
+            text="# Repair\n",
+            expected_version="missing",
+        )
+    ]
+    s_bad_data = json.loads(s_bad[-1].content[0].text)
+    assert s_bad[-1].state == ToolResultState.ERROR
+    assert s_bad_data["error"] == "decode_error"
+
+
+async def test_lookup_museums_filters_by_area_and_name() -> None:
+    """LookupMuseumsTool gắn trường `area` và lọc theo cả `area` lẫn `name`."""
+    tool = LookupMuseumsTool(middlewares=[RecoveryToolMiddleware()])
+
+    all_chunks = [c async for c in await tool()]
+    all_places = json.loads(all_chunks[-1].content[0].text)["places"]
+    assert len(all_places) == 3
+    assert all("area" in place and place["area"] for place in all_places)
+
+    p4_chunks = [c async for c in await tool(area="Phường 4")]
+    p4_places = json.loads(p4_chunks[-1].content[0].text)["places"]
+    assert len(p4_places) == 1
+    assert p4_places[0]["area"] == "Phường 4"
+    assert "Dinh Bảo Đại" in p4_places[0]["name"]
+
+    name_chunks = [c async for c in await tool(area="ga đà lạt")]
+    name_places = json.loads(name_chunks[-1].content[0].text)["places"]
+    assert len(name_places) == 1
+    assert "Ga Đà Lạt" in name_places[0]["name"]
+
+
+def test_weather_server_normalizes_city_and_reports_days_returned() -> None:
+    """mcp_weather_server chấp nhận biến thể bỏ dấu/không khoảng trắng và trả `days_returned`."""
+    for variant, expected_days in (
+        ("Dalat", 3),
+        ("Đà Lạt", 3),
+        ("HaNoi", 3),
+        ("Hà Nội", 2),
+    ):
+        res = get_weather_forecast(city=variant, days=expected_days)
+        assert res["ok"] is True
+        assert res["days_requested"] == expected_days
+        assert res["days_returned"] == expected_days
+        assert len(res["daily_forecast"]) == expected_days
+
+    clamped = get_weather_forecast(city="Dalat", days=5)
+    assert clamped["ok"] is True
+    assert clamped["days_requested"] == 5
+    assert clamped["days_returned"] == 3
+    assert len(clamped["daily_forecast"]) == 3

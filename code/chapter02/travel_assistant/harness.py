@@ -173,13 +173,20 @@ def _resolve_safe_file(base_dir: Path, filename: str) -> tuple[Path | None, str 
     cleaned = filename.strip() if isinstance(filename, str) else ""
     if not cleaned:
         return None, "Tên file không được để trống."
+    if "\x00" in cleaned:
+        return None, "Tên file chứa ký tự null không hợp lệ."
     rel = Path(cleaned)
     if rel.is_absolute() or rel.drive:
         return None, "Chỉ cho phép đường dẫn tương đối bên trong thư mục được phép."
-    resolved_base = base_dir.resolve()
-    target = (resolved_base / rel).resolve()
-    if not target.is_relative_to(resolved_base):
-        return None, "Đường dẫn vượt ra ngoài phạm vi thư mục được phép."
+    try:
+        resolved_base = base_dir.resolve()
+        target = (resolved_base / rel).resolve()
+        if not target.is_relative_to(resolved_base):
+            return None, "Đường dẫn vượt ra ngoài phạm vi thư mục được phép."
+        if target == resolved_base or target.is_dir():
+            return None, "Đường dẫn phải trỏ tới một file, không phải thư mục."
+    except (ValueError, OSError):
+        return None, "Đường dẫn file không hợp lệ."
     return target, None
 
 
@@ -527,8 +534,37 @@ class ReadPlanTool(ToolBase):
                 {"ok": False, "error": "path_rejected", "message": err},
                 is_error=True,
             )
-        with self._lock:
-            snap = _file_snapshot(target)
+        try:
+            with self._lock:
+                if target.is_dir():
+                    return _json_chunk(
+                        {
+                            "ok": False,
+                            "error": "path_rejected",
+                            "message": "Đường dẫn phải trỏ tới một file, không phải thư mục.",
+                        },
+                        is_error=True,
+                    )
+                snap = _file_snapshot(target)
+        except UnicodeDecodeError:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error": "decode_error",
+                    "message": "Không thể giải mã file kế hoạch theo UTF-8.",
+                    "hint": "Kiểm tra lại mã hóa UTF-8 của file trước khi đọc.",
+                },
+                is_error=True,
+            )
+        except ValueError:
+            return _json_chunk(
+                {
+                    "ok": False,
+                    "error": "path_rejected",
+                    "message": "Đường dẫn file không hợp lệ.",
+                },
+                is_error=True,
+            )
         return _json_chunk({"ok": True, "name": params.name.strip(), **snap})
 
 
@@ -590,7 +626,38 @@ class SavePlanTool(ToolBase):
             )
 
         with self._lock:
-            current = _file_snapshot(target)
+            try:
+                if target.is_dir():
+                    return _json_chunk(
+                        {
+                            "ok": False,
+                            "error": "path_rejected",
+                            "message": "Đường dẫn phải trỏ tới một file, không phải thư mục.",
+                            "hint": "Chỉ lưu file tương đối như 'itinerary.md'.",
+                        },
+                        is_error=True,
+                    )
+                current = _file_snapshot(target)
+            except UnicodeDecodeError:
+                return _json_chunk(
+                    {
+                        "ok": False,
+                        "error": "decode_error",
+                        "message": "File kế hoạch hiện có không phải UTF-8 hợp lệ.",
+                        "hint": "Kiểm tra lại file trên đĩa trước khi ghi đè.",
+                    },
+                    is_error=True,
+                )
+            except ValueError:
+                return _json_chunk(
+                    {
+                        "ok": False,
+                        "error": "path_rejected",
+                        "message": "Đường dẫn file không hợp lệ.",
+                        "hint": "Chỉ lưu file tương đối như 'itinerary.md'.",
+                    },
+                    is_error=True,
+                )
             if current["version"] != params.expected_version:
                 return _json_chunk(
                     {
@@ -823,13 +890,35 @@ class LookupMuseumsTool(ToolBase):
     async def call(self, **kwargs: Any) -> ToolChunk:
         params = MuseumQueryParams.model_validate(kwargs)
         places = [
-            {"name": "Ga Đà Lạt (mô phỏng)", "hours": "07:30-17:00", "ticket_vnd": 50_000, "indoor": True},
-            {"name": "Dinh Bảo Đại III (mô phỏng)", "hours": "07:00-17:30", "ticket_vnd": 40_000, "indoor": True},
-            {"name": "Bảo tàng Lâm Đồng (mô phỏng)", "hours": "08:00-16:30", "ticket_vnd": 30_000, "indoor": True},
+            {
+                "name": "Ga Đà Lạt (mô phỏng)",
+                "area": "Phường 10",
+                "hours": "07:30-17:00",
+                "ticket_vnd": 50_000,
+                "indoor": True,
+            },
+            {
+                "name": "Dinh Bảo Đại III (mô phỏng)",
+                "area": "Phường 4",
+                "hours": "07:00-17:30",
+                "ticket_vnd": 40_000,
+                "indoor": True,
+            },
+            {
+                "name": "Bảo tàng Lâm Đồng (mô phỏng)",
+                "area": "Phường 10",
+                "hours": "08:00-16:30",
+                "ticket_vnd": 30_000,
+                "indoor": True,
+            },
         ]
         if params.area.strip():
             key = params.area.strip().lower()
-            places = [p for p in places if key in p["name"].lower()]
+            places = [
+                p
+                for p in places
+                if key in p["area"].lower() or key in p["name"].lower()
+            ]
         return _json_chunk({"ok": True, "simulated": True, "places": places})
 
 
