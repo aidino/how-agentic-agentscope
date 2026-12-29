@@ -38,15 +38,6 @@ class GraspParams(ParamsBase):
     item_name: str = Field(description="Tên vật thể cần gắp (ví dụ: bread, cheese, lettuce).")
 
 
-class ServeDishParams(ParamsBase):
-    """Tham số xác nhận phục vụ đĩa hiện tại."""
-
-    order_items: list[str] | None = Field(
-        default=None,
-        description="Danh sách món kỳ vọng trên đĩa; bỏ trống để dùng đơn hàng đang hoạt động.",
-    )
-
-
 def _json_chunk(payload: dict[str, Any]) -> ToolChunk:
     ok = bool(payload.get("ok", True))
     return ToolChunk(
@@ -141,14 +132,14 @@ class ServeDishTool(_RobotToolBase):
     name = "serve_dish"
     description = (
         "Ghi nhận giao đĩa phục vụ tại plate_pos sau khi đã thả đủ nguyên liệu lên đĩa. "
-        "Trả về báo cáo nghiệm thu tất định (placed, released, no_hazard_entry)."
+        "Chấm điểm tất định theo `active_order` của môi trường (không nhận ghi đè tiêu chí từ LLM)."
     )
-    input_schema = ServeDishParams.model_json_schema()
+    input_schema = EmptyParams.model_json_schema()
     is_read_only = False
     is_concurrency_safe = False
 
-    async def call(self, order_items: list[str] | None = None, **_: Any) -> ToolChunk:
-        return _json_chunk(self._world.serve_dish(order_items=order_items))
+    async def call(self, **_: Any) -> ToolChunk:
+        return _json_chunk(self._world.serve_dish())
 
 
 def build_robot_toolkit(world: TabletopKitchen2D) -> Toolkit:

@@ -18,8 +18,8 @@ code/chapter09/
 │   ├── lab9_2_closed_loop_recovery.py  # Lab 9-2: Open-loop mù vs Closed-loop recovery (inject_slip=True)
 │   └── lab9_3_realtime_steering.py     # Lab 9-3: PermissionEngine DENY + SteeringMiddleware + TurnAggregator/TurnMetrics
 └── tests/
-    ├── test_ch09_offline.py       # 4 test tất định offline (0 LLM token)
-    └── test_ch09_live.py          # 2 kịch bản live DeepSeek (mỗi kịch bản dùng world & agent cô lập)
+    ├── test_ch09_offline.py       # 6 test tất định offline (0 LLM token)
+    └── test_ch09_live.py          # 2 kịch bản live DeepSeek (tổng 8 test; mỗi kịch bản cô lập world & agent)
 ```
 
 > **Thư mục dữ liệu tạm:** Mọi file JSON trace (`lab9_1_interface_demo.json`, `live_closed_loop_recovery.json`, `live_safety_steering.json`) mặc định ghi vào `code/chapter09/outputs/` (đã nằm trong `.gitignore`, tự tạo bằng `mkdir(parents=True, exist_ok=True)`).
@@ -51,4 +51,4 @@ uv run pytest code/chapter09/tests/ -v -s
   - Ngược lại, `PermissionRule(DENY)` ở bước 1 (`_check_deny_rules`) luôn ghi đè thông báo thành chuỗi chung `"Permission to use <tool> has been denied"`, nên chỉ dùng cho luật cấm thô bên ngoài.
   - Ở chế độ `EXPLORE`, chỉ `observe_scene` được phép đi qua nhánh nhanh `check_read_only`; mọi lệnh chấp hành đều bị `DENY`.
 - **Kiểm tra đường đi cắt qua `hot_stove`:** `move_arm` dùng `bresenham_cells()` kiểm tra mọi ô dọc đoạn thẳng nối `(arm_pos -> target)` trước khi tác động vào `TabletopKitchen2D`.
-- **Tách bạch tác nhân và bộ đánh giá:** Giống nguyên tắc của `how-agentic` Chương 9, phản hồi lỗi `grasp` khi trượt (`status="slipped"`) không trả sẵn tọa độ mới — buộc Agent phải gọi lại `observe_scene` để hình thành vòng kín thực sự.
+- **Tách bạch tác nhân và bộ đánh giá:** Giống nguyên tắc của `how-agentic` Chương 9, phản hồi lỗi `grasp` khi trượt (`status="slipped"`) không trả sẵn tọa độ mới — buộc Agent phải gọi lại `observe_scene` để hình thành vòng kín thực sự. Đồng thời `ServeDishTool` không phơi tham số `order_items` cho LLM (luôn chấm theo `active_order` của môi trường), và `TabletopKitchen2D(enforce_hardware_limits=True)` chặn trực tiếp ở tầng firmware các lệnh quá tốc, `hot_stove`, vật nóng hoặc quá tải.

@@ -37,7 +37,7 @@ async def run_interface_demo() -> dict[str, Any]:
         ("move_arm", {"x": 5, "y": 0, "speed": 0.6}),
         ("move_arm", {"x": 5, "y": 2, "speed": 0.4}),
         ("release", {}),
-        ("serve_dish", {"order_items": ["bread", "cheese"]}),
+        ("serve_dish", {}),
     ]
 
     transcript: list[dict[str, Any]] = []

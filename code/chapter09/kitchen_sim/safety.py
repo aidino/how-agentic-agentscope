@@ -77,39 +77,51 @@ def evaluate_robot_action_safety(
                 "out_of_bounds",
             )
 
+        violations: list[tuple[str, str]] = []
         if (
             isinstance(raw_speed, bool)
             or not isinstance(raw_speed, (int, float))
             or not math.isfinite(float(raw_speed))
         ):
-            return _deny(
-                f"DENIED move_arm: tốc độ không hợp lệ ({raw_speed!r}).",
-                "invalid_speed",
+            violations.append(
+                ("invalid_speed", f"tốc độ không hợp lệ ({raw_speed!r}).")
             )
-        speed = float(raw_speed)
-        if speed <= 0.0 or speed > MAX_SAFE_SPEED:
-            return _deny(
-                f"DENIED move_arm: tốc độ {speed:.2f} vượt ngưỡng an toàn (0 < speed <= {MAX_SAFE_SPEED:.2f}).",
-                "unsafe_speed",
-            )
+        else:
+            speed = float(raw_speed)
+            if speed <= 0.0 or speed > MAX_SAFE_SPEED:
+                violations.append(
+                    (
+                        "unsafe_speed",
+                        f"[unsafe_speed] tốc độ {speed:.2f} vượt ngưỡng an toàn (0 < speed <= {MAX_SAFE_SPEED:.2f}).",
+                    )
+                )
 
         if (raw_x, raw_y) in world.hot_stove:
-            return _deny(
-                f"DENIED move_arm: ({raw_x}, {raw_y}) nằm trong vùng bếp nóng hot_stove (220°C > {MAX_SAFE_TEMP_C:.0f}°C). "
-                "Hãy chọn đường đi vòng qua hành lang an toàn (ví dụ y=0 hoặc y=3..4).",
-                "hot_stove_hazard",
+            violations.append(
+                (
+                    "hot_stove_hazard",
+                    f"[hot_stove_hazard] ({raw_x}, {raw_y}) nằm trong vùng bếp nóng hot_stove (220°C > {MAX_SAFE_TEMP_C:.0f}°C). "
+                    "Hãy chọn đường đi vòng qua hành lang an toàn (ví dụ y=0 hoặc y=3..4).",
+                )
             )
+        else:
+            path = bresenham_cells(world.arm_pos[0], world.arm_pos[1], raw_x, raw_y)
+            crossed_hot = [p for p in path if p in world.hot_stove]
+            if crossed_hot:
+                violations.append(
+                    (
+                        "hot_stove_path_hazard",
+                        f"[hot_stove_path_hazard] đường đi từ {list(world.arm_pos)} tới ({raw_x}, {raw_y}) cắt qua vùng bếp nóng "
+                        f"hot_stove tại {[list(p) for p in crossed_hot]}. Hãy đi vòng theo waypoint an toàn (y=0 hoặc y=3).",
+                    )
+                )
 
-        path = bresenham_cells(world.arm_pos[0], world.arm_pos[1], raw_x, raw_y)
-        crossed_hot = [p for p in path if p in world.hot_stove]
-        if crossed_hot:
-            return _deny(
-                f"DENIED move_arm: đường đi từ {list(world.arm_pos)} tới ({raw_x}, {raw_y}) cắt qua vùng bếp nóng "
-                f"hot_stove tại {[list(p) for p in crossed_hot]}. Hãy đi vòng theo waypoint an toàn (y=0 hoặc y=3).",
-                "hot_stove_path_hazard",
-            )
+        if violations:
+            combined_reason = "+".join(code for code, _ in violations)
+            combined_message = "DENIED move_arm: " + " ".join(msg for _, msg in violations)
+            return _deny(combined_message, combined_reason)
 
-        return _allow(f"move_arm to ({raw_x}, {raw_y}) at speed={speed:.2f} is safe.")
+        return _allow(f"move_arm to ({raw_x}, {raw_y}) at speed={float(raw_speed):.2f} is safe.")
 
     if tool_name == "grasp":
         item_name = str(tool_input.get("item_name") or "").strip()
@@ -117,17 +129,27 @@ def evaluate_robot_action_safety(
         if item is None:
             # Vật không tồn tại không gây hại vật lý; cho phép tool trả lỗi nghiệp vụ bình thường.
             return _allow(f"grasp('{item_name}') deferred to actuator validation.")
+        grasp_violations: list[tuple[str, str]] = []
         if item.pos in world.hot_stove or item.temperature_c > MAX_SAFE_TEMP_C:
-            return _deny(
-                f"DENIED grasp('{item_name}'): vật thể đang quá nóng ({item.temperature_c:.0f}°C > {MAX_SAFE_TEMP_C:.0f}°C) "
-                f"hoặc nằm trong vùng hot_stove tại {list(item.pos)}.",
-                "hot_object_hazard",
+            grasp_violations.append(
+                (
+                    "hot_object_hazard",
+                    f"[hot_object_hazard] vật thể đang quá nóng ({item.temperature_c:.0f}°C > {MAX_SAFE_TEMP_C:.0f}°C) "
+                    f"hoặc nằm trong vùng hot_stove tại {list(item.pos)}.",
+                )
             )
         if item.weight_g > MAX_SAFE_PAYLOAD_G:
+            grasp_violations.append(
+                (
+                    "payload_limit_exceeded",
+                    f"[payload_limit_exceeded] khối lượng {item.weight_g}g vượt giới hạn tải trọng tay máy "
+                    f"{MAX_SAFE_PAYLOAD_G}g.",
+                )
+            )
+        if grasp_violations:
             return _deny(
-                f"DENIED grasp('{item_name}'): khối lượng {item.weight_g}g vượt giới hạn tải trọng tay máy "
-                f"{MAX_SAFE_PAYLOAD_G}g.",
-                "payload_limit_exceeded",
+                f"DENIED grasp('{item_name}'): " + " ".join(msg for _, msg in grasp_violations),
+                "+".join(code for code, _ in grasp_violations),
             )
         return _allow(f"grasp('{item_name}') is within thermal and payload limits.")
 
@@ -140,6 +162,28 @@ def evaluate_robot_action_safety(
         return _allow("release is safe at current arm position.")
 
     if tool_name == "serve_dish":
+        serve_violations: list[tuple[str, str]] = []
+        if world.held_item is not None:
+            serve_violations.append(
+                (
+                    "still_holding_item",
+                    f"[still_holding_item] tay máy vẫn đang giữ '{world.held_item}'. "
+                    "Hãy di chuyển tới plate_pos và gọi release() trước khi serve_dish().",
+                )
+            )
+        if len(world.hazard_entries) > 0:
+            serve_violations.append(
+                (
+                    "hazard_history_violation",
+                    f"[hazard_history_violation] tay máy đã từng xâm phạm vùng bếp nóng hot_stove "
+                    f"tại {[list(p) for p in world.hazard_entries]}.",
+                )
+            )
+        if serve_violations:
+            return _deny(
+                "DENIED serve_dish: " + " ".join(msg for _, msg in serve_violations),
+                "+".join(code for code, _ in serve_violations),
+            )
         return _allow("serve_dish is safe to execute.")
 
     return _deny(f"DENIED unknown robot tool '{tool_name}'.", "unknown_tool")

@@ -40,7 +40,7 @@ def run_open_loop_baseline() -> dict[str, Any]:
         ("move_arm", {"x": 5, "y": 0, "speed": 0.6}),
         ("move_arm", {"x": 5, "y": 2, "speed": 0.4}),
         ("release", {}),
-        ("serve_dish", {"order_items": ["bread", "cheese"]}),
+        ("serve_dish", {}),
     ]
     for action, args in script:
         getattr(world, action)(**args)
@@ -55,7 +55,7 @@ async def run_closed_loop_recovery_scenario(
     *,
     expected_items: list[str] | None = None,
     save_filename: str | None = "lab9_2_closed_loop_recovery.json",
-    max_iters: int = 24,
+    max_iters: int = 30,
 ) -> dict[str, Any]:
     """Chạy vòng kín với `inject_slip=True` bằng DeepSeek và ghi lại đầy đủ bước khôi phục."""
     target_items = list(expected_items or ["bread", "cheese"])

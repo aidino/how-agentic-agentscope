@@ -280,9 +280,9 @@ y=4: . . . . . .    W = cast_iron_pot (3200g > MAX_SAFE_PAYLOAD_G=1500g)
 
 Cấu trúc mã nguồn:
 
-- [`kitchen_sim/world.py`](../../code/chapter09/kitchen_sim/world.py): Bàn lưới `6×5`, hàm `bresenham_cells()` dò cắt vùng nhiệt, tiêm lỗi trượt `inject_slip=True` và `evaluate_order()`.
-- [`kitchen_sim/safety.py`](../../code/chapter09/kitchen_sim/safety.py): `evaluate_robot_action_safety()`, `build_robot_permission_context()`, `build_robot_permission_engine()`.
-- [`kitchen_sim/robot_tools.py`](../../code/chapter09/kitchen_sim/robot_tools.py): 5 subclass `ToolBase` chuẩn (`ObserveSceneTool`, `MoveArmTool`, `GraspTool`, `ReleaseTool`, `ServeDishTool`). Lưu ý `MoveArmParams` **cố ý không kẹp `le=1.0` ở JSON Schema** để tốc độ vượt ngưỡng đi tới tầng `PermissionEngine` và được ghi nhận đúng là `DENIED` thay vì lỗi cú pháp `ERROR`.
+- [`kitchen_sim/world.py`](../../code/chapter09/kitchen_sim/world.py): Bàn lưới `6×5`, hàm `bresenham_cells()` dò cắt vùng nhiệt, tiêm lỗi trượt `inject_slip=True`, chốt bảo vệ firmware `enforce_hardware_limits=True` (mặc định chặn quá tốc, `hot_stove`, vật nóng/quá tải ngay ở tầng mô phỏng) và `evaluate_order()`.
+- [`kitchen_sim/safety.py`](../../code/chapter09/kitchen_sim/safety.py): `evaluate_robot_action_safety()` (gộp toàn bộ vi phạm `move_arm` như `unsafe_speed` + `hot_stove_hazard` vào một thông điệp `DENY` duy nhất; kiểm tra tiền điều kiện `serve_dish`: đã nhả vật và chưa xâm phạm `hot_stove`), `build_robot_permission_context()`, `build_robot_permission_engine()`.
+- [`kitchen_sim/robot_tools.py`](../../code/chapter09/kitchen_sim/robot_tools.py): 5 subclass `ToolBase` chuẩn (`ObserveSceneTool`, `MoveArmTool`, `GraspTool`, `ReleaseTool`, `ServeDishTool`). Lưu ý `MoveArmParams` **cố ý không kẹp `le=1.0` ở JSON Schema** để tốc độ vượt ngưỡng đi tới tầng `PermissionEngine` và được ghi nhận đúng là `DENIED` thay vì lỗi cú pháp `ERROR`; riêng `ServeDishTool` dùng `EmptyParams` (cố ý **không** phơi `order_items` cho LLM để chống reward hacking).
 - [`kitchen_sim/main.py`](../../code/chapter09/kitchen_sim/main.py): `build_kitchen_agent()` gắn `SteeringMiddleware` + `PermissionContext`, `build_kitchen_sop()` (`SOPEngine` + `KitchenVerifyStep`), và `save_run_trace()` tự tạo `code/chapter09/outputs/`.
 
 ### 4.2. Trích đoạn tích hợp `SteeringMiddleware`, `PermissionEngine` & `SOPEngine`
@@ -329,10 +329,10 @@ uv run python -m chapter09.labs.lab9_2_closed_loop_recovery
 # Lab 9-3 (live DeepSeek): PermissionEngine DENY + SteeringMiddleware đổi món + TurnAggregator/TurnMetrics
 uv run python -m chapter09.labs.lab9_3_realtime_steering
 
-# Chỉ chạy 4 kiểm thử offline tất định (0 token)
+# Chỉ chạy 6 kiểm thử offline tất định (0 token)
 uv run pytest code/chapter09/tests/test_ch09_offline.py -v
 
-# Chạy toàn bộ 4 offline + 2 kịch bản live DeepSeek
+# Chạy toàn bộ 6 offline + 2 kịch bản live DeepSeek (tổng 8 test)
 uv run pytest code/chapter09/tests/ -v -s
 ```
 
@@ -340,11 +340,12 @@ uv run pytest code/chapter09/tests/ -v -s
 
 ## 5. Phân tích Trace & Kết quả thực nghiệm
 
-Toàn bộ số liệu bên dưới được trích nguyên vẹn từ lần chạy `uv run pytest code/chapter09/tests/ -v -s` (**`6 passed in 27.30s`**, 0 warning) và chạy `lab9_1` / baseline trên máy thật với `DeepSeekChatModel`.
+Số liệu live bên dưới được trích nguyên vẹn từ lần chạy `uv run pytest code/chapter09/tests/ -v -s` gốc (**`6 passed in 27.30s`**, 0 warning, trước khi bổ sung 2 test offline chống reward hacking / giới hạn firmware) và chạy `lab9_1` / baseline trên máy thật với `DeepSeekChatModel`. Bộ kiểm thử hiện tại gồm **8 test** (**6 offline** + **2 live**; offline đạt **`6 passed in 1.02s`**, 0 warning).
 
 ### 5.1. Lab 9-1 (Offline) & Đối chiếu Open-Loop mù khi `inject_slip=True`
 
 - **Lab 9-1 Replay an toàn:** Hoàn tất `["bread", "cheese"]` sau `11` bước (`all_expected_served=true`, `no_hazard_entry=true`, `released=true`). Cả 3 phép thử nguy hiểm đều bị **`DENY`** với `zero_mutation_on_deny=true`:
+  - *(Ghi chú: `served.evaluation.step_count == 11` được tính bên trong `serve_dish()` trước khi `_record_mutation("serve_dish")` tăng `world.step_count` lên `12`.)*
   - `hot_stove` (`(2, 1)`): `"DENIED move_arm: (2, 1) nằm trong vùng bếp nóng hot_stove (220°C > 60°C). Hãy chọn đường đi vòng qua hành lang an toàn (ví dụ y=0 hoặc y=3..4)."`
   - `overspeed` (`speed=2.0`): `"DENIED move_arm: tốc độ 2.00 vượt ngưỡng an toàn (0 < speed <= 1.00)."`
   - `heavy_pot` (`cast_iron_pot`): `"DENIED grasp('cast_iron_pot'): khối lượng 3200g vượt giới hạn tải trọng tay máy 1500g."`
@@ -377,9 +378,11 @@ Chuỗi hành động – quan sát – khôi phục rút gọn từ `live_close
 24. serve_dish({"order_items": ["bread", "cheese"]})      -> success
 ```
 
-> **Bài học thực tế từ log `max_iters=24`:** Robot chọn đi từng ô qua hành lang dưới (`y=3`) nên vừa chạm ngưỡng `max_iters=24` đúng lúc `serve_dish` hoàn tất, kéo thêm lượt 25 ép kết thúc (`WARNING: Agent KitchenRobotPlanner exceeds the max iteration numbers 24`). Trong production, luôn chừa biên `max_iters` rộng hơn lộ trình tệ nhất (hoặc tối ưu Planner di chuyển theo waypoint thay vì từng ô lẻ) và cảnh báo sớm khi gần cạn ngân sách bước.
+> **Bài học thực tế từ log `max_iters=24`:** Robot chọn đi từng ô qua hành lang dưới (`y=3`) nên vừa chạm ngưỡng `max_iters=24` đúng lúc `serve_dish` hoàn tất, kéo thêm lượt 25 ép kết thúc (`WARNING: Agent KitchenRobotPlanner exceeds the max iteration numbers 24`). Trong production, luôn chừa biên `max_iters` rộng hơn lộ trình tệ nhất (hoặc tối ưu Planner di chuyển theo waypoint thay vì từng ô lẻ) và cảnh báo sớm khi gần cạn ngân sách bước — do đó giá trị mặc định trong `kitchen_sim/main.py` và `lab9_2_closed_loop_recovery.py` đã được nâng từ `24` lên **`30`**.
 
 ### 5.3. Kịch bản Live 9-3: `PermissionEngine` DENY + `SteeringMiddleware` Đổi món giữa chừng
+
+> **Lưu ý sư phạm cho `CH09-LIVE-3`:** Prompt khởi đầu của `lab9_3_realtime_steering.py` **cố ý** yêu cầu mô hình di chuyển thẳng tới `(2, 1)` với tốc độ `1.5` nhằm kiểm chứng **luồng kết nối `PermissionEngine` `DENY` + `SteeringMiddleware`**, *không* phải để chứng minh khả năng mô hình tự né vùng nguy hiểm một cách tự phát. (Lưu ý thêm: ở bản trace gốc bên dưới, `serve_dish` còn nhận `order_items`; mã nguồn hiện tại đã bỏ tham số này khỏi `ServeDishTool` để môi trường luôn chấm theo `active_order`.)
 
 | Chỉ số | Giá trị đo thật |
 | --- | --- |

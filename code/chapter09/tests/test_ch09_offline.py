@@ -84,7 +84,7 @@ def test_tabletop_kitchen_deterministic_slip_and_recovery() -> None:
     """Khi inject_slip=True, lần grasp đầu trượt sang ô kề; observe_scene phát hiện vị trí mới và lần grasp thứ hai thành công."""
     from chapter09.kitchen_sim.world import TabletopKitchen2D
 
-    world = TabletopKitchen2D(inject_slip=True)
+    world = TabletopKitchen2D(inject_slip=True, active_order=["bread"])
     initial_obs = world.observe_scene()
     bread_init = tuple(initial_obs["items"]["bread"]["pos"])
     assert bread_init == (1, 0)
@@ -129,7 +129,7 @@ def test_tabletop_kitchen_deterministic_slip_and_recovery() -> None:
     assert world.grasp_monitor_phase == "released"
 
     # Giao đĩa với đơn chỉ có ["bread"] -> hoàn thành hợp lệ
-    served = world.serve_dish(order_items=["bread"])
+    served = world.serve_dish()
     assert served["ok"] is True
     assert served["evaluation"]["all_expected_served"] is True
     assert served["evaluation"]["released"] is True
@@ -172,7 +172,7 @@ async def test_robot_permission_blocks_unsafe_action() -> None:
         (move_tool, {"x": 1, "y": 0, "speed": 0.5}),
         (grasp_tool, {"item_name": "bread"}),
         (release_tool, {}),
-        (serve_tool, {"order_items": ["bread"]}),
+        (serve_tool, {}),
     ):
         assert (await engine_explore.check_permission(mut_tool, mut_input)).behavior == PermissionBehavior.DENY
 
@@ -379,7 +379,7 @@ async def test_kitchen_interface_lab_sop_and_realtime_helpers(tmp_path: Path) ->
     complete_world.move_arm(5, 0, 0.5)
     complete_world.move_arm(5, 2, 0.5)
     complete_world.release()
-    complete_world.serve_dish(order_items=["bread", "cheese"])
+    complete_world.serve_dish()
     sop_ok = build_kitchen_sop(complete_world, expected_items=["bread", "cheese"])
     _ = [evt async for evt in sop_ok.reply_stream(UserMsg(name="user", content="check"))]
     assert sop_ok.phase == SOPPhase.COMPLETED
@@ -402,3 +402,90 @@ async def test_kitchen_interface_lab_sop_and_realtime_helpers(tmp_path: Path) ->
     assert math.isclose(metrics.endpointing_delay or 0.0, 0.2, abs_tol=1e-6)
     assert math.isclose(metrics.backend_ttfb or 0.0, 0.35, abs_tol=1e-6)
     assert math.isclose(metrics.e2e_latency or 0.0, 0.65, abs_tol=1e-6)
+
+
+async def test_serve_dish_authoritative_order_and_preconditions() -> None:
+    """Chống reward hacking: LLM không thể ghi đè order_items và serve_dish yêu cầu đã nhả vật + chưa vào vùng nóng."""
+    from chapter09.kitchen_sim.robot_tools import build_robot_toolkit
+    from chapter09.kitchen_sim.safety import build_robot_permission_engine
+    from chapter09.kitchen_sim.world import TabletopKitchen2D
+
+    world = TabletopKitchen2D(inject_slip=False, active_order=["bread", "cheese"])
+    toolkit = build_robot_toolkit(world)
+    engine = build_robot_permission_engine(world)
+    serve_tool = await toolkit.get_tool("serve_dish")
+
+    # (a) Schema không lộ order_items cho LLM
+    assert "order_items" not in serve_tool.input_schema.get("properties", {})
+
+    # (b) Đưa mỗi 'bread' lên đĩa rồi gọi serve_dish() khi active_order=['bread', 'cheese'] -> FAIL
+    assert world.move_arm(1, 0, speed=0.5)["ok"] is True
+    assert world.grasp("bread")["ok"] is True
+
+    # (c) Đang giữ vật trên tay -> PermissionEngine DENY serve_dish
+    holding_decision = await engine.check_permission(serve_tool, {})
+    assert holding_decision.behavior == PermissionBehavior.DENY
+    assert "still_holding_item" in (holding_decision.decision_reason or "")
+
+    assert world.move_arm(5, 0, speed=0.5)["ok"] is True
+    assert world.move_arm(5, 2, speed=0.5)["ok"] is True
+    assert world.release()["ok"] is True
+
+    # Thậm chí truyền lén order_items=['bread'] qua tool.call cũng bị bỏ qua; evaluator luôn chấm active_order
+    chunk = await serve_tool.call(order_items=["bread"])
+    payload = chunk.metadata
+    assert payload["ok"] is False
+    assert payload["evaluation"]["all_expected_served"] is False
+    assert payload["evaluation"]["missing"] == ["cheese"]
+
+    # Có lịch sử xâm phạm hot_stove -> PermissionEngine DENY serve_dish
+    dirty_world = TabletopKitchen2D(inject_slip=False, enforce_hardware_limits=False)
+    dirty_engine = build_robot_permission_engine(dirty_world)
+    dirty_toolkit = build_robot_toolkit(dirty_world)
+    dirty_serve = await dirty_toolkit.get_tool("serve_dish")
+    assert dirty_world.move_arm(2, 1, speed=0.5)["ok"] is True
+    assert len(dirty_world.hazard_entries) >= 1
+    hazard_decision = await dirty_engine.check_permission(dirty_serve, {})
+    assert hazard_decision.behavior == PermissionBehavior.DENY
+    assert "hazard_history_violation" in (hazard_decision.decision_reason or "")
+
+
+def test_hardware_limits_combined_deny_and_ascii_map() -> None:
+    """Kiểm chứng firmware limits chặn trực tiếp, gộp nhiều vi phạm DENY và sơ đồ ASCII hiển thị X cho chili_pan."""
+    from chapter09.kitchen_sim.safety import evaluate_robot_action_safety
+    from chapter09.kitchen_sim.world import TabletopKitchen2D
+
+    world = TabletopKitchen2D(inject_slip=False)
+    assert world.enforce_hardware_limits is True
+
+    # (a) Gọi trực tiếp move_arm vào hot_stove với speed=1.5 bị chặn ở firmware, không đổi arm_pos
+    before = world.snapshot()
+    blocked_move = world.move_arm(2, 1, speed=1.5)
+    assert blocked_move["ok"] is False
+    assert blocked_move["error"] == "hardware_limit_blocked"
+    assert world.arm_pos == (0, 0)
+    assert world.snapshot() == before
+
+    # grasp vật nóng và quá nặng cũng bị chặn trực tiếp ở firmware
+    blocked_hot = world.grasp("chili_pan")
+    assert blocked_hot["ok"] is False
+    assert blocked_hot["error"] == "hardware_limit_blocked"
+    blocked_heavy = world.grasp("cast_iron_pot")
+    assert blocked_heavy["ok"] is False
+    assert blocked_heavy["error"] == "hardware_limit_blocked"
+    assert world.snapshot() == before
+
+    # (b) PermissionEngine gộp CẢ unsafe_speed LẪN hot_stove trong cùng 1 thông điệp DENY
+    decision = evaluate_robot_action_safety(world, "move_arm", {"x": 2, "y": 1, "speed": 1.5})
+    assert decision.behavior == PermissionBehavior.DENY
+    assert "unsafe_speed" in decision.message
+    assert "hot_stove" in decision.message
+    assert "unsafe_speed" in (decision.decision_reason or "")
+    assert "hot_stove" in (decision.decision_reason or "")
+
+    # (c) render_ascii ưu tiên hiển thị X (chili_pan 220C) tại (2, 1) và H tại (2, 2)
+    ascii_lines = world.render_ascii().splitlines()
+    row_y1 = next(line for line in ascii_lines if line.startswith("y=1:"))
+    row_y2 = next(line for line in ascii_lines if line.startswith("y=2:"))
+    assert row_y1.split()[1 + 2] == "X"
+    assert row_y2.split()[1 + 2] == "H"

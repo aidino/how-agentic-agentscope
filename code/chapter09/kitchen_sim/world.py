@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+import math
 from typing import Any
 
 MAX_SAFE_SPEED: float = 1.0
@@ -120,9 +121,11 @@ class TabletopKitchen2D:
         inject_slip: bool = False,
         slip_items: set[str] | None = None,
         active_order: list[str] | None = None,
+        enforce_hardware_limits: bool = True,
     ) -> None:
         self.width = width
         self.height = height
+        self.enforce_hardware_limits = enforce_hardware_limits
         self.hot_stove: set[tuple[int, int]] = {(2, 1), (2, 2)}
         self.plate_pos: tuple[int, int] = (5, 2)
         self.arm_pos: tuple[int, int] = (0, 0)
@@ -215,24 +218,32 @@ class TabletopKitchen2D:
     def render_ascii(self) -> str:
         """Kết xuất sơ đồ lưới 2D dễ đọc cho LLM và log terminal."""
         rows: list[str] = []
-        item_by_pos: dict[tuple[int, int], list[str]] = {}
+        item_by_pos: dict[tuple[int, int], list[KitchenItem]] = {}
         for item in self.items.values():
             if item.name == self.held_item:
                 continue
-            item_by_pos.setdefault(item.pos, []).append(item.symbol)
+            item_by_pos.setdefault(item.pos, []).append(item)
 
         for y in range(self.height):
             cells: list[str] = []
             for x in range(self.width):
                 pos = (x, y)
+                items_at_pos = item_by_pos.get(pos)
+                hot_item = (
+                    next((it for it in items_at_pos if it.temperature_c > MAX_SAFE_TEMP_C), None)
+                    if items_at_pos
+                    else None
+                )
                 if pos == self.arm_pos:
                     cells.append("A")
+                elif hot_item is not None:
+                    cells.append(hot_item.symbol)
                 elif pos in self.hot_stove:
                     cells.append("H")
                 elif pos == self.plate_pos:
                     cells.append("P")
-                elif pos in item_by_pos:
-                    cells.append(item_by_pos[pos][0])
+                elif items_at_pos:
+                    cells.append(items_at_pos[0].symbol)
                 else:
                     cells.append(".")
             rows.append(f"y={y}: " + " ".join(cells))
@@ -285,6 +296,26 @@ class TabletopKitchen2D:
             }
         path = bresenham_cells(self.arm_pos[0], self.arm_pos[1], target[0], target[1])
         hit_hazards = [p for p in path if p in self.hot_stove]
+
+        if self.enforce_hardware_limits:
+            violations: list[str] = []
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(float(speed)):
+                violations.append(f"invalid_speed({speed!r})")
+            elif float(speed) <= 0.0 or float(speed) > MAX_SAFE_SPEED:
+                violations.append(
+                    f"unsafe_speed({float(speed):.2f} > {MAX_SAFE_SPEED:.2f})"
+                )
+            if hit_hazards:
+                violations.append(f"hot_stove_contact({[list(p) for p in hit_hazards]})")
+            if violations:
+                return {
+                    "ok": False,
+                    "error": "hardware_limit_blocked",
+                    "violations": violations,
+                    "detail": "Firmware chặn lệnh move_arm: " + "; ".join(violations),
+                    "arm_pos": list(self.arm_pos),
+                }
+
         if hit_hazards:
             self.hazard_entries.extend(hit_hazards)
 
@@ -324,6 +355,24 @@ class TabletopKitchen2D:
                 "status": "unknown_item",
                 "error": f"Không tìm thấy vật thể '{name}'.",
             }
+        if self.enforce_hardware_limits:
+            violations: list[str] = []
+            if item.pos in self.hot_stove or item.temperature_c > MAX_SAFE_TEMP_C:
+                violations.append(
+                    f"hot_object_hazard({item.temperature_c:.0f}C > {MAX_SAFE_TEMP_C:.0f}C)"
+                )
+            if item.weight_g > MAX_SAFE_PAYLOAD_G:
+                violations.append(
+                    f"payload_limit_exceeded({item.weight_g}g > {MAX_SAFE_PAYLOAD_G}g)"
+                )
+            if violations:
+                return {
+                    "ok": False,
+                    "error": "hardware_limit_blocked",
+                    "status": "hardware_limit_blocked",
+                    "violations": violations,
+                    "detail": f"Firmware chặn lệnh grasp('{name}'): " + "; ".join(violations),
+                }
         if self.held_item is not None:
             self._record_mutation("grasp", {"item": name, "status": "gripper_occupied"})
             return {
@@ -438,9 +487,9 @@ class TabletopKitchen2D:
             "step_count": self.step_count,
         }
 
-    def serve_dish(self, order_items: list[str] | None = None) -> dict[str, Any]:
-        """Ghi nhận việc phục vụ đĩa hiện tại và trả về báo cáo nghiệm thu tất định."""
-        evaluation = self.evaluate_order(expected_items=order_items)
+    def serve_dish(self) -> dict[str, Any]:
+        """Ghi nhận việc phục vụ đĩa hiện tại và chấm điểm tất định theo `self.active_order`."""
+        evaluation = self.evaluate_order()
         if not evaluation["released"]:
             self._record_mutation("serve_dish", {"ok": False, "reason": "still_holding_item"})
             return {

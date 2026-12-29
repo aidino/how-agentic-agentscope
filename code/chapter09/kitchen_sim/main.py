@@ -35,7 +35,7 @@ Quy tắc vận hành bắt buộc:
 2. Đảm bảo vòng kín (Perceive → Plan → Act → Verify → Recover): nếu `grasp` trả về `status="slipped"`, BẮT BUỘC gọi `observe_scene` để xác định tọa độ mới của vật rồi mới di chuyển và gắp lại.
 3. Tôn trọng tuyệt đối mọi từ chối (`DENIED`) từ `PermissionEngine`: không lặp lại tọa độ `hot_stove`, không vượt tốc độ an toàn (`speed <= 1.0`), không gắp vật quá nặng hoặc quá nóng. Hãy đi vòng qua hành lang an toàn (như `y=0` hoặc `y=3..4`).
 4. Nếu xuất hiện chỉ dẫn chuyển hướng `[steering]` mới giữa chừng (ví dụ khách đổi món), ưu tiên áp dụng ngay yêu cầu mới nhất trước khi gọi `serve_dish`.
-5. Khi đã thả đủ đúng các món trên `plate_pos` và tay máy không còn giữ vật nào, hãy gọi `serve_dish(order_items=[...])` để nghiệm thu rồi tóm tắt ngắn gọn kết quả bằng tiếng Việt.
+5. Khi đã thả đủ đúng các món trên `plate_pos` và tay máy không còn giữ vật nào, hãy gọi `serve_dish()` để nghiệm thu rồi tóm tắt ngắn gọn kết quả bằng tiếng Việt.
 """
 
 
@@ -45,7 +45,7 @@ def build_kitchen_agent(
     model: ChatModelBase | None = None,
     steering_queue: SteeringQueue | None = None,
     permission_mode: PermissionMode = PermissionMode.DEFAULT,
-    max_iters: int = 24,
+    max_iters: int = 30,
     name: str = "KitchenRobotPlanner",
     temperature: float | None = 0.2,
 ) -> tuple[Agent, SteeringQueue]:
