@@ -30,7 +30,19 @@ Mỗi chương đi theo một mạch thống nhất:
 | Ch 7 | Agent Tự tiến hóa | Hot-reload `Skill` (`SKILL.md`), `ReMe`, `OpenJudge`, `TracingMiddleware` | `code/chapter07/` | ✅ |
 | Ch 8 | Agentic RL | Rollout trajectories, `OpenJudge` reward, GRPO vs GiGPO, YAML chuẩn `Trinity-RFT` / `TuFT` | `code/chapter08/` | ✅ |
 | Ch 9 | Embodied Agent | High-level Planner, `SteeringMiddleware`, `PermissionEngine`, Tabletop Kitchen Sim 2D, `RealtimeAgent` | `code/chapter09/` | ✅ |
-| Ch 10 | Agent Infra | `BubblewrapWorkspace`, SQLite checkpoint (`storage-sql`), `TaskCreate`/`TaskUpdate`, FastAPI `create_app` | `code/chapter10/` | ⬜ |
+| Ch 10 | Agent Infra | `BubblewrapWorkspace`, SQLite checkpoint (`storage-sql`), `TaskCreate`/`TaskUpdate`, FastAPI `create_app` | `code/chapter10/` | ✅ |
+
+---
+
+## Hoàn thành lộ trình 10/10 chương
+
+Cả **Phần 1** (Ch 1–4: tiến hóa dự án *Travel Assistant* từ vòng lặp Agent đến Harness, Context/KV Cache và Hybrid RAG) lẫn **Phần 2** (Ch 5–10: `ReMe`, `TeamPipeline`/`SOPEngine`/`OpenJudge`, Self-Evolving `SKILL.md`, Agentic RL GRPO/GiGPO & YAML `Trinity-RFT`/`TuFT`, Embodied `SteeringMiddleware`/`PermissionEngine`, và Agent Infra `BubblewrapWorkspace` + SQLite + FastAPI `create_app`) đều đã hoàn chỉnh, kèm tài liệu tiếng Việt và kiểm thử offline/live trên `agentscope==2.0.13`.
+
+Để chạy hồi quy toàn bộ bộ kiểm thử offline của cả 10 chương (không tốn token sau khi cấu hình `.env` hoặc lọc bỏ test live):
+
+```bash
+uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -v
+```
 
 ---
 
