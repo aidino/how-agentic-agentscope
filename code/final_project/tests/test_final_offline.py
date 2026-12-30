@@ -273,6 +273,13 @@ def test_api_symbol_index_captures_real_2013_symbols_and_excludes_openaichatform
     assert "agentscope." in compact
     assert "[ch06" in compact
     assert "[ch10" in compact
+    assert "Cam API cu:" in compact
+
+    default_compact = reloaded.format_compact()
+    assert len(default_compact) <= 3600
+    assert "Cam API cu:" in default_compact
+    for banned in reloaded.banned_apis:
+        assert banned in default_compact
 
 
 def test_detect_relevant_chapters_for_server_monitoring_agent() -> None:

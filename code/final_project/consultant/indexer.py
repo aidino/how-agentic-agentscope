@@ -435,6 +435,17 @@ class ApiSymbolIndex:
 
         lines: list[str] = ["Allowlist API agentscope==2.0.13 (Standalone, cam shared.*/chapter*.*):"]
         used = len(lines[0])
+        banned_line = (
+            "Cam API cu: " + ", ".join(self.banned_apis) if self.banned_apis else ""
+        )
+        # Đặt trước chỗ cho dòng nhắc API cấm khi max_chars đủ chứa header + dòng này.
+        reserve = (
+            len(banned_line) + 1
+            if banned_line and used + len(banned_line) + 1 <= max_chars
+            else 0
+        )
+        entry_budget = max_chars - reserve
+
         for entry in entries:
             sig = entry.signature if entry.signature else ""
             ch_tag = ",".join(entry.chapters[:3])
@@ -442,13 +453,12 @@ class ApiSymbolIndex:
             if len(line) > 220:
                 line = line[:217] + "..."
             extra = len(line) + 1
-            if used + extra > max_chars:
+            if used + extra > entry_budget:
                 break
             lines.append(line)
             used += extra
 
-        banned_line = "Cam API cu: " + ", ".join(self.banned_apis)
-        if used + len(banned_line) + 1 <= max_chars:
+        if reserve:
             lines.append(banned_line)
         return "\n".join(lines)[:max_chars]
 
