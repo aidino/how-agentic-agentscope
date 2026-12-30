@@ -61,7 +61,7 @@ _ENV_PATH_CALL_NAMES = frozenset(
         "read_env_value",
     }
 )
-_ENV_KEYWORD_NAMES = frozenset({"env_file", "env_path", "dotenv_path"})
+_ENV_KEYWORD_NAMES = frozenset({"env_file", "env_path", "dotenv_path", "file", "path"})
 _UNSAFE_SHELL_FUNCS = frozenset({"system", "popen", "create_subprocess_shell"})
 _SYMBOL_TOKEN_RE = re.compile(r"agentscope\.[A-Za-z0-9_.]+")
 
@@ -308,6 +308,28 @@ def _extract_defs_and_imports(tree: ast.Module) -> tuple[set[str], set[str]]:
     return defined, imported
 
 
+def _extract_module_namespace(tree: ast.Module) -> set[str]:
+    """Trích xuất các tên xuất ở phạm vi module (defs, re-exports, gán top-level)."""
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    names.add(target.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
 def _check_agentscope_module_and_symbol(
     rel_file: str,
     lineno: int,
@@ -515,12 +537,12 @@ def _check_ast_imports_and_safety(
             elif isinstance(node.func, ast.Attribute):
                 callee_name = node.func.attr
 
-            # Chặn shell=True trên subprocess / mọi lời gọi tương tự.
+            # Chặn shell=True / shell=1 (mọi giá trị hằng truthy) trên subprocess / lời gọi tương tự.
             for kw in node.keywords:
                 if (
                     kw.arg == "shell"
                     and isinstance(kw.value, ast.Constant)
-                    and kw.value.value is True
+                    and bool(kw.value.value)
                 ):
                     issues.append(
                         VerificationIssue(
@@ -528,7 +550,7 @@ def _check_ast_imports_and_safety(
                             file=rel_file,
                             line=node.lineno,
                             code="UNSAFE_CODE_PATTERN",
-                            message="Unsafe 'shell=True' subprocess execution is blocked.",
+                            message=f"Unsafe 'shell={kw.value.value!r}' subprocess execution is blocked.",
                             hint="Pass an argument list with shell=False instead of invoking a shell.",
                         )
                     )
@@ -580,10 +602,28 @@ def _check_ast_imports_and_safety(
                         )
                         break
 
+        elif (
+            isinstance(node, ast.BinOp)
+            and isinstance(node.op, ast.Div)
+            and isinstance(node.right, ast.Constant)
+            and isinstance(node.right.value, str)
+            and _is_env_filename(node.right.value)
+        ):
+            issues.append(
+                VerificationIssue(
+                    layer="layer1_static",
+                    file=rel_file,
+                    line=node.lineno,
+                    code="UNSAFE_CODE_PATTERN",
+                    message=f"Direct path join to .env file ({node.right.value!r}) is blocked.",
+                    hint="Do not read .env files in standalone blueprints; accept injected config/model.",
+                )
+            )
+
 
 def _check_doc_snippet_module_imports(
     doc_text: str,
-    target_defs: dict[str, set[str]],
+    target_namespaces: dict[str, set[str]],
 ) -> list[str]:
     """Bắt các lệnh `from agent import foo` / `from tools import bar` sai trong `BLUEPRINT.md`."""
     missing: list[str] = []
@@ -594,11 +634,10 @@ def _check_doc_snippet_module_imports(
             continue
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                stem = node.module.split(".")[-1]
-                if stem in target_defs:
+                if node.module in target_namespaces:
                     for alias in node.names:
-                        if alias.name != "*" and alias.name not in target_defs[stem]:
-                            missing.append(alias.name)
+                        if alias.name != "*" and alias.name not in target_namespaces[node.module]:
+                            missing.append(f"{node.module}.{alias.name}")
     return sorted(set(missing))
 
 
@@ -619,13 +658,13 @@ def _reconcile_blueprint_doc(
     reports: dict[str, dict[str, Any]] = {}
     all_bp_defined: set[str] = set()
     all_bp_imported: set[str] = set()
-    target_defs: dict[str, set[str]] = {}
+    target_namespaces: dict[str, set[str]] = {}
     for filename, tree in parsed_trees.items():
         defined, imported = _extract_defs_and_imports(tree)
         all_bp_defined.update(defined)
         all_bp_imported.update(imported)
         if filename in targets:
-            target_defs[Path(filename).stem] = defined
+            target_namespaces[Path(filename).stem] = _extract_module_namespace(tree)
 
     for target in targets:
         reports[target] = reconcile_artifacts(
@@ -655,11 +694,9 @@ def _reconcile_blueprint_doc(
     missing_sets = [set(rep.get("missing_in_code", [])) for rep in reports.values()]
     intersected_missing = set.intersection(*missing_sets) if missing_sets else set()
     doc_text = doc_path.read_text(encoding="utf-8", errors="replace")
-    explicit_missing = set(_check_doc_snippet_module_imports(doc_text, target_defs))
+    explicit_missing = set(_check_doc_snippet_module_imports(doc_text, target_namespaces))
 
-    missing_in_code = sorted(
-        (intersected_missing - known_external) | (explicit_missing - known_external)
-    )
+    missing_in_code = sorted((intersected_missing - known_external) | explicit_missing)
     if missing_in_code:
         issues.append(
             VerificationIssue(

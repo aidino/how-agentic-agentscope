@@ -1063,3 +1063,92 @@ async def test_verifier_layer2_bwrap_isolates_network_and_reports_pytest_failure
     assert rc_fail != 0
     assert "failed" in stdout_fail.lower() or "assertionerror" in stdout_fail.lower()
     assert any(i.layer == "layer2_sandbox" for i in issues_fail)
+
+
+def test_verifier_reconcile_flags_wrong_module_and_allows_reexports_and_dotted_packages(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_static
+
+    idx = build_api_symbol_index()
+
+    # Valid re-export (`from agent import PingTool`) and dotted external package (`somepkg.tools`).
+    bp_ok = tmp_path / "reexport_bp"
+    _write_valid_standalone_blueprint(bp_ok)
+    (bp_ok / "agent.py").write_text(
+        (bp_ok / "agent.py").read_text(encoding="utf-8")
+        + "\ndef _local_helper() -> str:\n    import os\n    return os.name\n",
+        encoding="utf-8",
+    )
+    (bp_ok / "BLUEPRINT.md").write_text(
+        "# Blueprint\n"
+        "Uses `create_monitor_agent` and `PingTool`.\n"
+        "```python\n"
+        "from agent import PingTool\n"
+        "from somepkg.tools import HelperThing\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    ok_reexport, issues_reexport, _ = verify_blueprint_static(bp_ok, idx)
+    assert ok_reexport is True, f"unexpected issues: {issues_reexport}"
+
+    # Wrong-module import (`from tools import create_monitor_agent`) and stdlib (`from agent import os`).
+    bp_wrong = tmp_path / "wrong_mod_bp"
+    _write_valid_standalone_blueprint(bp_wrong)
+    (bp_wrong / "agent.py").write_text(
+        (bp_wrong / "agent.py").read_text(encoding="utf-8")
+        + "\ndef _local_helper() -> str:\n    import os\n    return os.name\n",
+        encoding="utf-8",
+    )
+    (bp_wrong / "BLUEPRINT.md").write_text(
+        "# Blueprint\n"
+        "```python\n"
+        "from tools import create_monitor_agent\n"
+        "from agent import os\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    ok_wrong, issues_wrong, summary_wrong = verify_blueprint_static(bp_wrong, idx)
+    assert ok_wrong is False
+    mismatch_msgs = [i.message for i in issues_wrong if i.code == "DOC_CODE_MISMATCH"]
+    assert any("tools.create_monitor_agent" in m for m in mismatch_msgs)
+    assert any("agent.os" in m for m in mismatch_msgs)
+    assert "tools.create_monitor_agent" in summary_wrong["missing_in_code"]
+    assert "agent.os" in summary_wrong["missing_in_code"]
+
+
+def test_verifier_layer1_blocks_env_div_join_file_kwarg_and_truthy_shell_int(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_static
+
+    idx = build_api_symbol_index()
+
+    cases = [
+        ("env_div", "from pathlib import Path\np = Path('.') / '.env'\n", ".env"),
+        ("env_file_kw", "def f():\n    return open(file='.env')\n", "file='.env'"),
+        ("env_path_kw", "from pathlib import Path\np = Path(path='.env')\n", "path='.env'"),
+        ("shell_int", "import subprocess\ndef f():\n    subprocess.run('ls', shell=1)\n", "shell=1"),
+    ]
+    for name, snippet, expected in cases:
+        bp = tmp_path / f"unsafe_{name}"
+        _write_valid_standalone_blueprint(bp)
+        (bp / "tools.py").write_text(snippet, encoding="utf-8")
+        ok, issues, _ = verify_blueprint_static(bp, idx)
+        assert ok is False, f"{name} should be blocked"
+        unsafe_msgs = [i.message for i in issues if i.code == "UNSAFE_CODE_PATTERN"]
+        assert any(expected in m for m in unsafe_msgs), f"{name}: {issues}"
+
+    # Safe contrast: shell=0 and non-.env path join remain allowed.
+    bp_safe = tmp_path / "safe_contrast"
+    _write_valid_standalone_blueprint(bp_safe)
+    (bp_safe / "agent.py").write_text(
+        (bp_safe / "agent.py").read_text(encoding="utf-8")
+        + "\nimport subprocess\nfrom pathlib import Path\n"
+        "def _safe_cfg():\n"
+        "    subprocess.run(['echo', 'ok'], shell=0)\n"
+        "    return Path('.') / 'config.json'\n",
+        encoding="utf-8",
+    )
+    ok_safe, issues_safe, _ = verify_blueprint_static(bp_safe, idx)
+    assert ok_safe is True, f"unexpected issues: {issues_safe}"
