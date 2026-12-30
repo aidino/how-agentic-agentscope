@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 
 import pytest
+from agentscope.embedding import EmbeddingModelBase, EmbeddingResponse, EmbeddingUsage
 from agentscope.model import DeepSeekChatModel, OpenAIChatModel
+from agentscope.skill import LocalSkillLoader
 
 from final_project.consultant.config import (
     DEFAULT_DEEPSEEK_CONTEXT_SIZE,
@@ -15,6 +17,49 @@ from final_project.consultant.config import (
     strip_gemma_thought_channels,
     strip_python_thought_channels,
 )
+from final_project.consultant.indexer import (
+    BANNED_LEGACY_APIS,
+    DEFAULT_SKILLS_DIR,
+    ApiSymbolIndex,
+    CourseIndexer,
+    build_api_symbol_index,
+    detect_relevant_chapters,
+)
+from shared.embeddings import LocalEmbeddingCredential
+
+
+class _FakeEmbed(EmbeddingModelBase[str]):
+    """Embedding giả lập tất định để kiểm thử offline không cần tải ONNX."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            credential=LocalEmbeddingCredential(),
+            model="fake",
+            dimensions=8,
+            parameters=None,
+            context_size=512,
+            batch_size=32,
+            max_retries=1,
+            retry_delay=0.0,
+        )
+
+    async def _call_api(
+        self, inputs: list[object], **kwargs: object
+    ) -> EmbeddingResponse:
+        vecs = [
+            [float((sum(ord(c) for c in str(t)) + i) % 17 + 1) / 17.0 for i in range(8)]
+            for t in inputs
+        ]
+        return EmbeddingResponse(
+            embeddings=vecs,
+            usage=EmbeddingUsage(time=0.0, tokens=None),
+            source="api",
+        )
+
+
+def _make_fake_embed() -> EmbeddingModelBase[str]:
+    """Tạo EmbeddingModelBase giả lập dùng chung cho test Task 2, 5 và 6."""
+    return _FakeEmbed()
 
 
 def test_resolve_backend_defaults_to_vllm_e4b_and_supports_e2b(
@@ -200,3 +245,119 @@ def test_create_consultant_model_cross_backend_switches_do_not_leak_model_or_con
     assert switched_vllm.model == LOCAL_PROFILES["e2b"]["vllm_model"]
     assert switched_vllm.context_size == LOCAL_PROFILES["e2b"]["context_size"]
     assert str(switched_vllm.credential.base_url).rstrip("/") == "http://127.0.0.1:8000/v1"
+
+
+def test_api_symbol_index_captures_real_2013_symbols_and_excludes_openaichatformatter_from_ban(
+    tmp_path: Path,
+) -> None:
+    index = build_api_symbol_index()
+    assert "OpenAIChatFormatter" not in BANNED_LEGACY_APIS
+    assert "agentscope.agents" in BANNED_LEGACY_APIS
+    assert index.has_agentscope_symbol("agentscope.agent", "Agent")
+    assert index.has_agentscope_symbol("agentscope.sop", "SOPEngine")
+    assert index.has_agentscope_symbol("agentscope.app", "create_app")
+    assert index.has_agentscope_symbol("agentscope.formatter", "OpenAIChatFormatter")
+    # Allowlist for codegen must never contain repo-internal shared.* or chapter*.*
+    assert all(e.module.startswith("agentscope") for e in index.agentscope_api.values())
+    assert len(index.course_patterns) >= 10
+
+    saved_path = tmp_path / "symbols.json"
+    index.save(saved_path)
+    reloaded = ApiSymbolIndex.load(saved_path)
+    assert reloaded.has_agentscope_symbol("agentscope.agent", "Agent")
+    assert reloaded.banned_apis == index.banned_apis
+    matches = reloaded.lookup("SOPEngine", limit=5)
+    assert matches and matches[0].symbol == "SOPEngine"
+    compact = reloaded.format_compact(chapters=["ch06", "ch10"], max_chars=1200)
+    assert len(compact) <= 1200
+    assert "agentscope." in compact
+    assert "[ch06" in compact
+    assert "[ch10" in compact
+
+
+def test_detect_relevant_chapters_for_server_monitoring_agent() -> None:
+    chapters = detect_relevant_chapters(
+        "Tôi muốn tạo AI Agent kết nối và theo dõi server của tôi bằng sandbox và cảnh báo"
+    )
+    assert "ch02" in chapters  # ToolBase / PermissionEngine / MCP
+    assert "ch03" in chapters  # Offloader / context budget for long logs
+    assert "ch10" in chapters  # Sandbox / SQLite / FastAPI service
+
+    rag_chapters = detect_relevant_chapters("Xây chatbot RAG tra cứu tài liệu PDF và nhớ sở thích")
+    assert "ch04" in rag_chapters
+    assert "ch05" in rag_chapters
+
+
+@pytest.mark.asyncio
+async def test_course_indexer_hybrid_search_and_jailed_excerpt(tmp_path: Path) -> None:
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    stats = await indexer.build(force=True)
+    assert stats["total_chunks"] >= 100
+    assert stats["files_indexed"] >= 50
+    assert stats["rebuilt"] is True
+
+    # Cached rebuild check when force=False
+    cached_stats = await indexer.build(force=False)
+    assert cached_stats["rebuilt"] is False
+    assert cached_stats["total_chunks"] == stats["total_chunks"]
+
+    hits = await indexer.search_hybrid("BubblewrapBackend share_net sandbox", top_k=5)
+    assert any(h["chapter"] == "ch10" for h in hits)
+    assert all("source_path" in h and "line_start" in h and "line_end" in h for h in hits)
+
+    filtered_doc_hits = await indexer.search_hybrid(
+        "BubblewrapBackend sandbox", chapter="ch10", kind="doc", top_k=3
+    )
+    assert filtered_doc_hits
+    assert all(h["chapter"] == "ch10" and h["kind"] == "doc" for h in filtered_doc_hits)
+
+    excerpt = indexer.read_excerpt("docs/guide/agentscope-stack-map.md", start_line=1, end_line=25)
+    assert "AgentScope" in excerpt
+    eof_excerpt = indexer.read_excerpt(
+        "docs/guide/agentscope-stack-map.md", start_line=9999, end_line=10010
+    )
+    assert eof_excerpt == "docs/guide/agentscope-stack-map.md:9999-9999\n"
+
+    with pytest.raises(ValueError):
+        indexer.read_excerpt(".env")
+    with pytest.raises(ValueError):
+        indexer.read_excerpt("../pyproject.toml")
+    with pytest.raises(ValueError):
+        indexer.read_excerpt("docs/guide/agentscope-stack-map.md\x00.txt")
+    with pytest.raises(ValueError):
+        indexer.read_excerpt("pyproject.toml")
+
+    # Symlink escape and invalid UTF-8 checks on an isolated fake repo root
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "docs").mkdir(parents=True)
+    (fake_repo / "code").mkdir(parents=True)
+    secret_file = tmp_path / "outside_secret.txt"
+    secret_file.write_text("TOP_SECRET", encoding="utf-8")
+    (fake_repo / "docs" / "escape.md").symlink_to(secret_file)
+    (fake_repo / "docs" / "bad_utf8.md").write_bytes(b"\xff\xfe\x00\x80")
+    jail_indexer = CourseIndexer(
+        repo_root=fake_repo,
+        index_dir=tmp_path / "jail_idx",
+        embedding_model=_make_fake_embed(),
+    )
+    with pytest.raises(ValueError):
+        jail_indexer.read_excerpt("docs/escape.md")
+    with pytest.raises(ValueError):
+        jail_indexer.read_excerpt("docs/bad_utf8.md")
+
+
+@pytest.mark.asyncio
+async def test_skills_directory_has_three_valid_skill_markdowns() -> None:
+    skill_files = sorted(DEFAULT_SKILLS_DIR.glob("*/SKILL.md"))
+    assert len(skill_files) == 3
+    for sf in skill_files:
+        text = sf.read_text(encoding="utf-8")
+        assert text.startswith("---\n") and "name:" in text and "description:" in text
+
+    loader = LocalSkillLoader(directory=str(DEFAULT_SKILLS_DIR), scan_subdir=True)
+    loaded = await loader.list_skills()
+    assert {s.name for s in loaded} == {
+        "architecture_advisor",
+        "agentscope_codegen",
+        "small_model_ops",
+    }
