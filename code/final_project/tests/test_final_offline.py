@@ -780,3 +780,286 @@ async def test_jailed_tools_block_traversal_symlink_and_env(tmp_path: Path) -> N
         assert (out_dir / "tk_ok.py").read_text(encoding="utf-8") == "y = 2\n"
     finally:
         await mgr.close()
+
+
+def _write_valid_standalone_blueprint(bp: Path, *, extra_test_code: str = "") -> None:
+    """Tạo blueprint Standalone hợp lệ dùng API thật của `agentscope==2.0.13`."""
+    bp.mkdir(parents=True, exist_ok=True)
+    (bp / "BLUEPRINT.md").write_text(
+        "# Blueprint\nUses `create_monitor_agent` and `PingTool`.\n",
+        encoding="utf-8",
+    )
+    (bp / "tools.py").write_text(
+        "from typing import Any\n"
+        "from agentscope.message import TextBlock, ToolResultState\n"
+        "from agentscope.permission import PermissionBehavior, PermissionContext, PermissionDecision\n"
+        "from agentscope.tool import ParamsBase, ToolBase, ToolChunk\n"
+        "\n"
+        "class PingParams(ParamsBase):\n"
+        "    host: str\n"
+        "\n"
+        "class PingTool(ToolBase):\n"
+        "    name = 'ping_host'\n"
+        "    description = 'Read-only ping'\n"
+        "    input_schema: dict[str, Any] = PingParams.model_json_schema()\n"
+        "    is_concurrency_safe = True\n"
+        "    is_read_only = True\n"
+        "\n"
+        "    async def check_permissions(self, tool_input: dict[str, Any], context: PermissionContext) -> PermissionDecision:\n"
+        "        return PermissionDecision(behavior=PermissionBehavior.ALLOW, message='read-only')\n"
+        "\n"
+        "    async def call(self, host: str):\n"
+        "        yield ToolChunk(\n"
+        "            content=[TextBlock(text=f'ok:{host}')],\n"
+        "            state=ToolResultState.SUCCESS,\n"
+        "            is_last=True,\n"
+        "        )\n",
+        encoding="utf-8",
+    )
+    (bp / "agent.py").write_text(
+        "from agentscope.agent import Agent, ReActConfig\n"
+        "from agentscope.model import ChatModelBase\n"
+        "from agentscope.tool import Toolkit\n"
+        "from tools import PingTool\n"
+        "\n"
+        "def create_monitor_agent(model: ChatModelBase) -> Agent:\n"
+        "    return Agent(\n"
+        "        name='Monitor',\n"
+        "        system_prompt='Check server',\n"
+        "        model=model,\n"
+        "        toolkit=Toolkit(tools=[PingTool()]),\n"
+        "        react_config=ReActConfig(max_iters=4),\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    (bp / "test_offline.py").write_text(
+        "import importlib.util\n"
+        "import os\n"
+        "from pydantic import BaseModel\n"
+        "from agentscope.credential import OpenAICredential\n"
+        "from agentscope.formatter import OpenAIChatFormatter\n"
+        "from agentscope.message import TextBlock\n"
+        "from agentscope.model import ChatModelBase, ChatResponse\n"
+        "from agent import create_monitor_agent\n"
+        "\n"
+        "class _MockParams(BaseModel):\n"
+        "    temperature: float = 0.0\n"
+        "\n"
+        "class _Mock(ChatModelBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__(\n"
+        "            credential=OpenAICredential(api_key='mock-key'),\n"
+        "            model='mock',\n"
+        "            parameters=_MockParams(),\n"
+        "            stream=False,\n"
+        "        )\n"
+        "        self.formatter = OpenAIChatFormatter()\n"
+        "\n"
+        "    async def __call__(self, *a, **kw):\n"
+        "        return ChatResponse(content=[TextBlock(text='healthy')], is_last=True)\n"
+        "\n"
+        "def test_standalone_and_no_secret_leak():\n"
+        "    assert os.environ.get('DEEPSEEK_API_KEY') is None\n"
+        "    assert importlib.util.find_spec('shared') is None\n"
+        "    assert importlib.util.find_spec('final_project') is None\n"
+        "    a = create_monitor_agent(_Mock())\n"
+        "    assert a.name == 'Monitor'\n"
+        + extra_test_code,
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.asyncio
+async def test_verifier_passes_valid_standalone_blueprint_in_bwrap_without_host_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-super-secret-must-not-leak")
+    bp = tmp_path / "good_bp"
+    _write_valid_standalone_blueprint(bp)
+
+    idx = build_api_symbol_index()
+    report = await verify_blueprint(bp, idx)
+    assert report.ok is True
+    assert report.status == "VERIFIED"
+    assert report.layer1_ok is True
+    assert report.layer2_ok is True
+    assert report.sandbox_mode == "bwrap"
+    assert report.pytest_returncode == 0
+    assert set(report.files_checked) >= {
+        "BLUEPRINT.md",
+        "agent.py",
+        "tools.py",
+        "test_offline.py",
+    }
+    data = report.to_dict()
+    assert data["status"] == "VERIFIED"
+    assert data["sandbox_mode"] == "bwrap"
+
+
+def test_verifier_layer1_rejects_standalone_violation_and_legacy_apis(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_static
+
+    bp = tmp_path / "bad_bp"
+    bp.mkdir()
+    (bp / "BLUEPRINT.md").write_text("# Blueprint\n", encoding="utf-8")
+    (bp / "agent.py").write_text(
+        "from shared.config import create_deepseek_model\n"
+        "import chapter01.console_agent\n"
+        "from final_project.consultant.config import resolve_backend_config\n"
+        "from agentscope.agents import ReActAgent\n"
+        "from agentscope.formatter import OpenAIChatFormatter\n",
+        encoding="utf-8",
+    )
+    (bp / "tools.py").write_text("x = 1\n", encoding="utf-8")
+    (bp / "test_offline.py").write_text("def test_x():\n    assert True\n", encoding="utf-8")
+
+    ok, issues, _ = verify_blueprint_static(bp, build_api_symbol_index())
+    assert ok is False
+    codes = {i.code for i in issues}
+    assert "STANDALONE_VIOLATION" in codes
+    assert "BANNED_LEGACY_API" in codes
+    # OpenAIChatFormatter is valid in agentscope==2.0.13 and must not be flagged.
+    assert not any("OpenAIChatFormatter" in i.message for i in issues)
+    standalone_msgs = [i.message for i in issues if i.code == "STANDALONE_VIOLATION"]
+    assert any("shared" in m for m in standalone_msgs)
+    assert any("chapter01" in m for m in standalone_msgs)
+    assert any("final_project" in m for m in standalone_msgs)
+
+
+@pytest.mark.asyncio
+async def test_verifier_layer1_checks_symbols_unsafe_patterns_reconcile_and_repair_prompt(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint
+
+    bp = tmp_path / "broken_bp"
+    bp.mkdir()
+    (bp / "BLUEPRINT.md").write_text(
+        "# Blueprint\n"
+        "Calls `missing_ghost_fn()` and function `also_missing_helper`.\n"
+        "```python\n"
+        "from agent import nonexistent_builder\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    (bp / "agent.py").write_text(
+        "import subprocess\n"
+        "from pathlib import Path\n"
+        "from agentscope.agent import AgentFakeXYZ\n"
+        "def run_cmd():\n"
+        "    subprocess.run('ls', shell=True)\n"
+        "    return Path('.env').read_text(encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (bp / "tools.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
+    (bp / "test_offline.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+    idx = build_api_symbol_index()
+    report = await verify_blueprint(bp, idx)
+    assert report.ok is False
+    assert report.status == "UNVERIFIED"
+    assert report.layer1_ok is False
+    codes = {i.code for i in report.issues}
+    assert "UNKNOWN_AGENTSCOPE_SYMBOL" in codes
+    assert "UNSAFE_CODE_PATTERN" in codes
+    assert "SYNTAX_ERROR" in codes
+    assert "DOC_CODE_MISMATCH" in codes
+
+    repair_prompt = report.format_compact_repair_prompt(idx, max_chars=2200)
+    assert len(repair_prompt) <= 2200
+    assert "agent.py" in repair_prompt
+    assert "tools.py" in repair_prompt
+    assert "AgentFakeXYZ" in repair_prompt
+    assert "agentscope.agent.Agent" in repair_prompt
+
+
+def test_verifier_layer1_rejects_missing_required_files_and_symlinks(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_static
+
+    empty_bp = tmp_path / "empty_bp"
+    empty_bp.mkdir()
+    ok, issues, _ = verify_blueprint_static(empty_bp, build_api_symbol_index())
+    assert ok is False
+    missing_files = {i.file for i in issues if i.code == "MISSING_FILE"}
+    assert missing_files == {"BLUEPRINT.md", "agent.py", "tools.py", "test_offline.py"}
+
+    sym_bp = tmp_path / "sym_bp"
+    _write_valid_standalone_blueprint(sym_bp)
+    outside = tmp_path / "outside.py"
+    outside.write_text("x = 1\n", encoding="utf-8")
+    (sym_bp / "tools.py").unlink()
+    (sym_bp / "tools.py").symlink_to(outside)
+    ok_sym, issues_sym, _ = verify_blueprint_static(sym_bp, build_api_symbol_index())
+    assert ok_sym is False
+    assert any(i.code == "UNSAFE_CODE_PATTERN" and i.file == "tools.py" for i in issues_sym)
+
+
+@pytest.mark.asyncio
+async def test_verifier_layer2_local_fallback_isolates_secrets_and_repo_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_sandbox
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-host-secret-fallback-test")
+    bp = tmp_path / "fallback_bp"
+    _write_valid_standalone_blueprint(bp)
+
+    ok, mode, stdout, rc, issues = await verify_blueprint_sandbox(
+        bp, prefer_bwrap=False
+    )
+    assert ok is True, f"stdout={stdout!r}, issues={issues!r}"
+    assert mode == "local_fallback"
+    assert rc == 0
+    assert issues == []
+
+
+@pytest.mark.asyncio
+async def test_verifier_layer2_bwrap_isolates_network_and_reports_pytest_failure(
+    tmp_path: Path,
+) -> None:
+    import socket
+    from final_project.consultant.verifier import verify_blueprint_sandbox
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+
+        bp_net = tmp_path / "net_bp"
+        _write_valid_standalone_blueprint(
+            bp_net,
+            extra_test_code=(
+                "\nimport socket, pytest\n"
+                "def test_network_blocked():\n"
+                "    with pytest.raises(OSError):\n"
+                f"        s = socket.create_connection(('127.0.0.1', {port}), timeout=1.0)\n"
+                "        s.close()\n"
+            ),
+        )
+        ok_net, mode_net, stdout_net, rc_net, issues_net = await verify_blueprint_sandbox(
+            bp_net, prefer_bwrap=True
+        )
+        assert mode_net == "bwrap"
+        assert ok_net is True, f"network was not isolated! stdout={stdout_net!r}"
+        assert rc_net == 0
+        assert issues_net == []
+
+    bp_fail = tmp_path / "fail_bp"
+    _write_valid_standalone_blueprint(
+        bp_fail,
+        extra_test_code="\ndef test_boom():\n    assert 1 == 2\n",
+    )
+    ok_fail, mode_fail, stdout_fail, rc_fail, issues_fail = await verify_blueprint_sandbox(
+        bp_fail, prefer_bwrap=True
+    )
+    assert mode_fail == "bwrap"
+    assert ok_fail is False
+    assert rc_fail != 0
+    assert "failed" in stdout_fail.lower() or "assertionerror" in stdout_fail.lower()
+    assert any(i.layer == "layer2_sandbox" for i in issues_fail)
