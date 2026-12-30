@@ -1152,3 +1152,319 @@ def test_verifier_layer1_blocks_env_div_join_file_kwarg_and_truthy_shell_int(
     )
     ok_safe, issues_safe, _ = verify_blueprint_static(bp_safe, idx)
     assert ok_safe is True, f"unexpected issues: {issues_safe}"
+
+
+from agentscope.model import ChatModelBase, ChatResponse  # noqa: E402
+
+
+class _ScriptedModel(ChatModelBase):
+    """ChatModelBase giả lập tất định ở mức module để dùng chung cho test Task 5 và 6."""
+
+    def __init__(self, responses: list[str]) -> None:
+        from pydantic import BaseModel
+
+        from agentscope.credential import OpenAICredential
+        from agentscope.formatter import OpenAIChatFormatter
+
+        class _MockParams(BaseModel):
+            temperature: float = 0.0
+
+        super().__init__(
+            credential=OpenAICredential(api_key="mock-key"),
+            model="scripted-mock",
+            parameters=_MockParams(),
+            stream=False,
+            context_size=64000,
+        )
+        self.formatter = OpenAIChatFormatter()
+        self._responses = list(responses)
+        self.calls = 0
+
+    async def __call__(self, *args: object, **kwargs: object) -> ChatResponse:
+        from agentscope.message import TextBlock
+
+        text = self._responses[min(self.calls, len(self._responses) - 1)]
+        self.calls += 1
+        return ChatResponse(content=[TextBlock(text=text)], is_last=True, usage=None)
+
+    async def _call_api(self, *args: object, **kwargs: object) -> ChatResponse:
+        return await self(*args, **kwargs)
+
+    async def generate_structured_output(
+        self, *args: object, **kwargs: object
+    ) -> ChatResponse:
+        return await self(*args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_fast_consult_returns_citations_and_optional_remember(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+    from final_project.consultant.pipeline import run_fast_consult
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    model = _ScriptedModel(
+        [
+            "<|channel>thought\ncheck ch02\n<channel|>"
+            "Dùng `PermissionEngine` (xem `docs/part01/chapter02.md` và "
+            "`code/chapter02/travel_assistant/harness.py`)."
+        ]
+    )
+    try:
+        res = await run_fast_consult(
+            "Cách phân quyền tool đọc và ghi?",
+            model=model,
+            indexer=indexer,
+            store=store,
+            memory_manager=mem,
+            user_id="alice",
+            remember=True,
+        )
+        assert "<|channel>thought" not in res.answer
+        assert "docs/part01/chapter02.md" in res.citations
+        assert "code/chapter02/travel_assistant/harness.py" in res.citations
+        assert res.remembered is True
+        assert model.calls == 1  # Confirms 0 extra auto_memory LLM calls!
+        rec = await store.get_session(res.session_id, user_id="alice")
+        assert rec is not None and rec["status"] == "completed"
+        mem_hits = await mem.search("PermissionEngine", user_id="alice", top_k=3)
+        assert mem_hits
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_self_repairs_broken_code_and_verifies_in_bwrap(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+    from final_project.consultant.pipeline import run_deep_blueprint
+
+    architect_out = (
+        "<|channel>thought\nplan sections\n<channel|>\n"
+        "# Server Monitoring Agent Blueprint\n\n"
+        "## Ánh xạ chương\n"
+        "- Ch 2 (`docs/part01/chapter02.md`): `PermissionEngine`, `ToolBase`\n"
+        "- Ch 10 (`docs/part02/chapter10.md`): `ReplyBudgetControlMiddleware`\n\n"
+        "## Kiến trúc\n```mermaid\nflowchart LR\n  U-->A[create_server_agent]\n```\n"
+        "Uses `CheckHealthTool`.\n\n"
+        "## Checklist Production\n- Tách tool `is_read_only=True`.\n"
+    )
+    broken_builder = (
+        "=== FILE: tools.py ===\nfrom shared.config import create_deepseek_model\n=== END FILE ===\n"
+        "=== FILE: agent.py ===\nfrom agentscope.agents import ReActAgent\n=== END FILE ===\n"
+        "=== FILE: test_offline.py ===\ndef test_x(): assert True\n=== END FILE ===\n"
+    )
+    fixed_builder = (
+        "<|channel>thought\nFix imports to standalone 2.0.13\n"
+        "=== FILE: ghost_in_thought.py ===\nGHOST = 1\n=== END FILE ===\n<channel|>\n"
+        "=== FILE: ../evil_escape.py ===\nPWNED = True\n=== END FILE ===\n"
+        "=== FILE: tools.py ===\n"
+        "from typing import Any\n"
+        "from agentscope.message import TextBlock, ToolResultState\n"
+        "from agentscope.permission import PermissionBehavior, PermissionContext, PermissionDecision\n"
+        "from agentscope.tool import ParamsBase, ToolBase, ToolChunk\n"
+        "TAG = '<|channel>thought keep literal <channel|>'\n"
+        "class MetricParams(ParamsBase):\n    host: str\n"
+        "class CheckHealthTool(ToolBase):\n"
+        "    name = 'check_health'\n"
+        "    description = 'Read-only health check'\n"
+        "    input_schema: dict[str, Any] = MetricParams.model_json_schema()\n"
+        "    is_concurrency_safe = True\n"
+        "    is_read_only = True\n"
+        "    async def check_permissions(self, tool_input: dict[str, Any], context: PermissionContext) -> PermissionDecision:\n"
+        "        return PermissionDecision(behavior=PermissionBehavior.ALLOW, message='read-only')\n"
+        "    async def call(self, host: str):\n"
+        "        yield ToolChunk(content=[TextBlock(text=f'{host}:OK')], state=ToolResultState.SUCCESS, is_last=True)\n"
+        "=== END FILE ===\n"
+        "=== FILE: agent.py ===\n"
+        "from agentscope.agent import Agent, ReActConfig\n"
+        "from agentscope.middleware import ReplyBudgetControlMiddleware\n"
+        "from agentscope.model import ChatModelBase\n"
+        "from agentscope.tool import Toolkit\n"
+        "from tools import CheckHealthTool\n"
+        "def create_server_agent(model: ChatModelBase) -> Agent:\n"
+        "    return Agent(name='ServerMonitor', system_prompt='Monitor safely', model=model, "
+        "toolkit=Toolkit(tools=[CheckHealthTool()]), "
+        "middlewares=[ReplyBudgetControlMiddleware(token_budget=8000)], "
+        "react_config=ReActConfig(max_iters=4))\n"
+        "=== END FILE ===\n"
+        "=== FILE: test_offline.py ===\n"
+        "from pydantic import BaseModel\n"
+        "from agentscope.credential import OpenAICredential\n"
+        "from agentscope.formatter import OpenAIChatFormatter\n"
+        "from agentscope.message import TextBlock\n"
+        "from agentscope.model import ChatModelBase, ChatResponse\n"
+        "from agent import create_server_agent\n"
+        "class _P(BaseModel):\n    temperature: float = 0.0\n"
+        "class _M(ChatModelBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__(credential=OpenAICredential(api_key='mock'), model='m', parameters=_P(), stream=False)\n"
+        "        self.formatter = OpenAIChatFormatter()\n"
+        "    async def __call__(self, *a, **kw):\n"
+        "        return ChatResponse(content=[TextBlock(text='ok')], is_last=True)\n"
+        "def test_create():\n    assert create_server_agent(_M()).name == 'ServerMonitor'\n"
+        "=== END FILE ===\n"
+    )
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    await store.upsert_session(
+        session_id="bp-pending-1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Tạo Agent theo dõi server",
+        backend="custom",
+        model="scripted-mock",
+        status="pending",
+    )
+    events: list[dict] = []
+    model = _ScriptedModel([architect_out, broken_builder, fixed_builder])
+    try:
+        res = await run_deep_blueprint(
+            "Tạo Agent theo dõi server",
+            output_dir=tmp_path / "bp_ok",
+            model=model,
+            indexer=indexer,
+            store=store,
+            memory_manager=mem,
+            user_id="alice",
+            session_id="bp-pending-1",
+            on_event=lambda ev: events.append(ev),
+        )
+        assert res.status == "VERIFIED"
+        assert res.session_id == "bp-pending-1"
+        assert res.attempts_used == 2
+        assert not (tmp_path / "evil_escape.py").exists()
+        assert not (Path(res.output_dir) / "ghost_in_thought.py").exists()
+        assert "<|channel>thought" not in res.blueprint_markdown
+        tools_src = (Path(res.output_dir) / "tools.py").read_text(encoding="utf-8")
+        assert "TAG = '<|channel>thought keep literal <channel|>'" in tools_src
+        assert (Path(res.output_dir) / "verification_report.json").is_file()
+        rec = await store.get_session("bp-pending-1", user_id="alice")
+        assert rec is not None and rec["status"] == "verified"
+        assert any(ev.get("type") == "SOP_STEP_STARTED" for ev in events)
+        traj = (tmp_path / "mem" / "trajectories" / "consultant_trajectories.jsonl").read_text(
+            encoding="utf-8"
+        )
+        assert "bp-pending-1" in traj
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_exhausted_retries_persists_unverified_honestly(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+    from final_project.consultant.pipeline import run_deep_blueprint
+
+    architect_out = (
+        "# Blueprint\n## Ánh xạ chương\n- Ch 2\n"
+        "## Kiến trúc\n`x`\n## Checklist Production\n- ok\n"
+    )
+    always_broken = "=== FILE: agent.py ===\ndef broken(:\n=== END FILE ===\n"
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    model = _ScriptedModel([architect_out, always_broken, always_broken, always_broken])
+    try:
+        res = await run_deep_blueprint(
+            "Tạo Agent lỗi",
+            output_dir=tmp_path / "bp_fail",
+            model=model,
+            indexer=indexer,
+            store=store,
+            memory_manager=mem,
+            user_id="alice",
+            max_repair_rounds=2,
+        )
+        assert res.status == "UNVERIFIED"
+        assert res.sop_phase.lower() == "failed"
+        assert res.attempts_used == 3
+        assert (Path(res.output_dir) / "agent.py").is_file()
+        report_data = json.loads(
+            (Path(res.output_dir) / "verification_report.json").read_text(encoding="utf-8")
+        )
+        assert report_data["status"] == "UNVERIFIED"
+        rec = await store.get_session(res.session_id, user_id="alice")
+        assert rec is not None and rec["status"] == "failed"
+        traj_lines = (
+            tmp_path / "mem" / "trajectories" / "consultant_trajectories.jsonl"
+        ).read_text(encoding="utf-8").splitlines()
+        last_traj = json.loads(traj_lines[-1])
+        assert last_traj["status"] == "UNVERIFIED"
+        assert last_traj["reward"] == 0.0
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_openjudge_detects_swallowed_error_and_closes_client(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager
+    from final_project.consultant.pipeline import build_blueprint_sop
+
+    class _FakeJudgeClient:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+
+    class _FakeJudgeModel:
+        def __init__(self) -> None:
+            self.client = _FakeJudgeClient()
+
+        async def achat(self, *args: object, **kwargs: object) -> object:
+            raise RuntimeError("boom api down")
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    fake_judge = _FakeJudgeModel()
+    try:
+        bp_dir = tmp_path / "bp_judge"
+        _write_valid_standalone_blueprint(bp_dir)
+        (bp_dir / "BLUEPRINT.md").write_text(
+            "# Blueprint\n## Ánh xạ chương\n- Ch 2\n"
+            "## Kiến trúc\n`create_monitor_agent` `PingTool`\n"
+            "## Checklist Production\n- ok\n",
+            encoding="utf-8",
+        )
+        engine, run_ctx = build_blueprint_sop(
+            "Monitor server",
+            bp_dir,
+            model=_ScriptedModel([]),
+            indexer=indexer,
+            memory_manager=mem,
+            enable_judge=True,
+            judge_model=fake_judge,
+        )
+        # Execute FinalizeStep directly to verify OpenJudge error handling and client close.
+        from agentscope.sop import SOPStepRunState
+
+        from final_project.consultant.verifier import verify_blueprint
+
+        run_ctx["verification_report"] = await verify_blueprint(
+            bp_dir, indexer.get_symbol_index()
+        )
+        finalize_step = engine.sop.steps[-1]
+        state = SOPStepRunState()
+        async for _ in finalize_step.reply_stream(None, state):
+            pass
+        assert fake_judge.client.closed is True
+        judge_report = run_ctx["judge_report"]
+        assert judge_report is not None
+        assert judge_report["ok"] is False
+        assert judge_report["overall_score"] is None
+        assert judge_report["error"] and "boom api down" in judge_report["error"]
+    finally:
+        await mem.close()
