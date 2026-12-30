@@ -1,12 +1,23 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
+import aiosqlite
 import pytest
 from agentscope.embedding import EmbeddingModelBase, EmbeddingResponse, EmbeddingUsage
+from agentscope.message import ToolCallBlock, ToolResultState
 from agentscope.model import DeepSeekChatModel, OpenAIChatModel
+from agentscope.permission import (
+    PermissionBehavior,
+    PermissionContext,
+    PermissionEngine,
+    PermissionMode,
+)
 from agentscope.skill import LocalSkillLoader
+from agentscope.state import AgentState
+from agentscope.tool import ToolResponse
 
 from final_project.consultant.config import (
     DEFAULT_DEEPSEEK_CONTEXT_SIZE,
@@ -368,3 +379,404 @@ async def test_skills_directory_has_three_valid_skill_markdowns() -> None:
         "agentscope_codegen",
         "small_model_ops",
     }
+
+
+@pytest.mark.asyncio
+async def test_consultation_store_monotonic_and_user_scoped(tmp_path: Path) -> None:
+    from final_project.consultant.memory import VALID_SESSION_STATUSES, ConsultationStore
+
+    assert VALID_SESSION_STATUSES == frozenset(
+        {"pending", "running", "completed", "verified", "failed"}
+    )
+
+    db_path = tmp_path / "consultant.db"
+    store = ConsultationStore(db_path)
+    await store.initialize()
+
+    async with aiosqlite.connect(db_path) as db:
+        async with db.execute("PRAGMA journal_mode;") as cur:
+            mode_row = await cur.fetchone()
+    assert mode_row is not None and str(mode_row[0]).lower() == "wal"
+
+    # Idempotent same-state non-terminal upserts are allowed.
+    row1 = await store.upsert_session(
+        session_id="s1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Server monitor",
+        backend="vllm",
+        model="gemma4",
+        status="pending",
+    )
+    row2 = await store.upsert_session(
+        session_id="s1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Server monitor",
+        backend="vllm",
+        model="gemma4",
+        status="pending",
+    )
+    assert row2["attempt_version"] > row1["attempt_version"]
+
+    await store.upsert_session(
+        session_id="s1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Server monitor",
+        backend="vllm",
+        model="gemma4",
+        status="running",
+        output_dir=str(tmp_path / "out"),
+    )
+    running_again = await store.upsert_session(
+        session_id="s1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Server monitor",
+        backend="vllm",
+        model="gemma4",
+        status="running",
+    )
+    assert running_again["output_dir"] == str(tmp_path / "out")
+
+    # Regression running -> pending must fail.
+    with pytest.raises(ValueError):
+        await store.upsert_session(
+            session_id="s1",
+            user_id="alice",
+            mode="blueprint",
+            prompt="Server monitor",
+            backend="vllm",
+            model="gemma4",
+            status="pending",
+        )
+
+    # Cross-user session_id collision must fail.
+    with pytest.raises(ValueError):
+        await store.upsert_session(
+            session_id="s1",
+            user_id="bob",
+            mode="blueprint",
+            prompt="Hijack",
+            backend="vllm",
+            model="gemma4",
+            status="running",
+        )
+
+    # Invalid status rejected.
+    with pytest.raises(ValueError):
+        await store.upsert_session(
+            session_id="s_bad",
+            user_id="alice",
+            mode="blueprint",
+            prompt="Bad",
+            backend="vllm",
+            model="gemma4",
+            status="unknown",
+        )
+
+    verified = await store.upsert_session(
+        session_id="s1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Server monitor",
+        backend="vllm",
+        model="gemma4",
+        status="verified",
+        result={"ok": True, "note": "Hoàn tất"},
+    )
+    assert verified["status"] == "verified"
+    assert verified["result"] == {"ok": True, "note": "Hoàn tất"}
+
+    # Terminal statuses are strictly immutable (no transition to any status, even same/other terminal).
+    for target_status in ("pending", "running", "completed", "failed", "verified"):
+        with pytest.raises(ValueError):
+            await store.upsert_session(
+                session_id="s1",
+                user_id="alice",
+                mode="blueprint",
+                prompt="Server monitor",
+                backend="vllm",
+                model="gemma4",
+                status=target_status,
+            )
+
+    for term_sid, term_status in (("s_completed", "completed"), ("s_failed", "failed")):
+        await store.upsert_session(
+            session_id=term_sid,
+            user_id="alice",
+            mode="consult",
+            prompt="Test",
+            backend="vllm",
+            model="gemma4",
+            status=term_status,
+        )
+        with pytest.raises(ValueError):
+            await store.upsert_session(
+                session_id=term_sid,
+                user_id="alice",
+                mode="consult",
+                prompt="Test",
+                backend="vllm",
+                model="gemma4",
+                status="running",
+            )
+
+    # Cross-user isolation on reads/lists.
+    assert await store.get_session("s1", user_id="bob") is None
+    assert (await store.get_session("s1", user_id="alice"))["status"] == "verified"
+    assert await store.list_sessions(user_id="bob") == []
+    alice_sessions = await store.list_sessions(user_id="alice", limit=10)
+    assert {s["session_id"] for s in alice_sessions} == {"s1", "s_completed", "s_failed"}
+
+
+@pytest.mark.asyncio
+async def test_memory_manager_zero_llm_card_and_trajectory(tmp_path: Path) -> None:
+    from agentscope.middleware import ReMeMiddleware
+
+    from final_project.consultant.memory import ConsultantMemoryManager
+
+    mgr = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    try:
+        card_path = await mgr.record_card(
+            user_id="alice",
+            session_id="s1",
+            title="Server Monitor Agent",
+            summary="Dùng Ch 2 PermissionEngine + Ch 10 Bubblewrap cho giám sát server.",
+            chapters=["ch02", "ch10"],
+            status="VERIFIED",
+        )
+        assert card_path.is_file()
+        assert "Server Monitor Agent" in card_path.read_text(encoding="utf-8")
+
+        hits = await mgr.search("giám sát server PermissionEngine", user_id="alice", top_k=3)
+        assert any("Server Monitor" in h["text"] or "PermissionEngine" in h["text"] for h in hits)
+        assert await mgr.search("PermissionEngine", user_id="bob", top_k=3) == []
+
+        # Distinct user IDs that would collide under naive slugification remain isolated.
+        await mgr.record_card(
+            user_id="alice/1",
+            session_id="s_slash",
+            title="Slash User Card",
+            summary="UniqueAlphaToken for slash user only.",
+            chapters=["ch01"],
+            status="VERIFIED",
+        )
+        assert await mgr.search("UniqueAlphaToken", user_id="alice_1", top_k=3) == []
+        slash_hits = await mgr.search("UniqueAlphaToken", user_id="alice/1", top_k=3)
+        assert any("UniqueAlphaToken" in h["text"] for h in slash_hits)
+
+        # Safe local markdown fallback when a daily note exists outside ReMe index.
+        fallback_dir = tmp_path / "mem" / "reme"
+        carol_mgr = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+        try:
+            carol_ws = carol_mgr._workspace_for_user("carol")
+            assert carol_ws.is_relative_to(fallback_dir.resolve())
+            daily_note = carol_ws / "daily" / "2026-12-30" / "manual.md"
+            daily_note.parent.mkdir(parents=True, exist_ok=True)
+            daily_note.write_text("Ghi chú ngoại tuyến về ZvecStore fallback.", encoding="utf-8")
+            fb_hits = await carol_mgr.search("ZvecStore fallback", user_id="carol", top_k=3)
+            assert any("ZvecStore" in h["text"] for h in fb_hits)
+        finally:
+            await carol_mgr.close()
+
+        # Opt-in auto-memory middleware is returned as native ReMeMiddleware and tracked for close().
+        env_file = tmp_path / "dummy.env"
+        env_file.write_text("DEEPSEEK_API_KEY=sk-test-fake\n", encoding="utf-8")
+        dummy_model = create_consultant_model(backend="vllm", profile="e2b", env_path=env_file)
+        auto_mw = mgr.create_auto_memory_middleware(dummy_model, user_id="alice")
+        assert isinstance(auto_mw, ReMeMiddleware)
+
+        record = {"session_id": "s1", "reward": 1.0, "status": "VERIFIED", "note": "Tiếng Việt"}
+        traj_path = mgr.append_trajectory(record)
+        assert traj_path == (tmp_path / "mem" / "trajectories" / "consultant_trajectories.jsonl").resolve()
+        assert traj_path.is_file()
+        assert "recorded_at" not in record
+        parsed_line = json.loads(traj_path.read_text(encoding="utf-8").splitlines()[-1])
+        assert parsed_line["session_id"] == "s1"
+        assert parsed_line["reward"] == 1.0
+        assert parsed_line["note"] == "Tiếng Việt"
+        assert "recorded_at" in parsed_line
+    finally:
+        await mgr.close()
+
+
+@pytest.mark.asyncio
+async def test_jailed_tools_block_traversal_symlink_and_env(tmp_path: Path) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager
+    from final_project.consultant.tools import (
+        LookupAgentScopeApiTool,
+        ReadCourseExcerptTool,
+        SearchCourseHybridTool,
+        SearchMemoryTool,
+        WriteBlueprintFileTool,
+        build_builder_permission_context,
+        build_builder_toolkit,
+        build_consult_permission_context,
+        build_consult_toolkit,
+    )
+
+    out_dir = tmp_path / "bp"
+    out_dir.mkdir()
+    other_dir = tmp_path / "other_bp"
+    other_dir.mkdir()
+    outside = tmp_path / "secret.py"
+    outside.write_text("SECRET=1", encoding="utf-8")
+    (out_dir / "link.py").symlink_to(outside)
+
+    writer = WriteBlueprintFileTool(out_dir)
+    assert writer.is_read_only is False
+
+    # Valid writes inside jail, with thought-channel stripping (Python-safe vs Markdown-safe).
+    ok_py = await writer.call(
+        filename="agent.py",
+        content=(
+            "<|channel>thought\nsecret plan\n<channel|>\n"
+            "MSG = '<|channel>thought keep <channel|>'\nx = 1\n"
+        ),
+    )
+    assert ok_py.state == ToolResultState.SUCCESS
+    written_py = (out_dir / "agent.py").read_text(encoding="utf-8")
+    assert "secret plan" not in written_py
+    assert "MSG = '<|channel>thought keep <channel|>'" in written_py
+    assert "x = 1\n" in written_py
+
+    ok_md = await writer.call(
+        filename="BLUEPRINT.md",
+        content=(
+            "<|channel>thought\nhidden\n<channel|>\n"
+            "```python\ncode = '<|channel>thought keep <channel|>'\n```\n# Plan\n"
+        ),
+    )
+    assert ok_md.state == ToolResultState.SUCCESS
+    written_md = (out_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
+    assert "hidden" not in written_md
+    assert "code = '<|channel>thought keep <channel|>'" in written_md
+
+    for allowed_name in ("README.md", "pyproject.toml"):
+        res = await writer.call(filename=allowed_name, content=f"# {allowed_name}\n")
+        assert res.state == ToolResultState.SUCCESS
+
+    # Reject path traversal, .env, symlinks, absolute paths, null bytes, subdirs, non-allowlisted names.
+    for bad in (
+        "../escape.py",
+        ".env",
+        ".env.local",
+        "link.py",
+        "/tmp/evil.py",
+        "bad\x00.py",
+        "sub/agent.py",
+        "evil.sh",
+        "notes.txt",
+        "a..b.py",
+        "agent.py ",
+    ):
+        chunk = await writer.call(filename=bad, content="bad")
+        assert chunk.state == ToolResultState.ERROR, f"Expected ERROR for {bad!r}"
+
+    # ReadCourseExcerptTool blocks .env, traversal, null bytes, and files outside docs/ and code/.
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    reader = ReadCourseExcerptTool(indexer)
+    assert reader.is_read_only is True
+    good_excerpt = await reader.call(rel_path="docs/guide/agentscope-stack-map.md", start_line=1, end_line=10)
+    assert good_excerpt.state == ToolResultState.SUCCESS
+    assert "AgentScope" in good_excerpt.content[0].text
+    for bad_read in (".env", "../pyproject.toml", "pyproject.toml", "docs/guide/agentscope-stack-map.md\x00.md"):
+        err_chunk = await reader.call(rel_path=bad_read, start_line=1, end_line=10)
+        assert err_chunk.state == ToolResultState.ERROR, f"Expected ERROR reading {bad_read!r}"
+
+    # Remaining read-only tools execute cleanly.
+    mgr = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    try:
+        await mgr.record_card(
+            user_id="alice",
+            session_id="s_tool",
+            title="Tool Card",
+            summary="PermissionEngine note for search tool.",
+            chapters=["ch02"],
+            status="VERIFIED",
+        )
+        await indexer.build(force=True)
+        search_tool = SearchCourseHybridTool(indexer)
+        lookup_tool = LookupAgentScopeApiTool(indexer)
+        mem_tool = SearchMemoryTool(mgr, user_id="alice")
+        assert search_tool.is_read_only is True
+        assert lookup_tool.is_read_only is True
+        assert mem_tool.is_read_only is True
+
+        s_res = await search_tool.call(query="BubblewrapBackend sandbox", chapter="ch10", top_k=3)
+        assert s_res.state == ToolResultState.SUCCESS
+        assert json.loads(s_res.content[0].text)["results"]
+
+        l_res = await lookup_tool.call(query="SOPEngine", limit=3)
+        assert l_res.state == ToolResultState.SUCCESS
+        assert any(item["symbol"] == "SOPEngine" for item in json.loads(l_res.content[0].text)["results"])
+
+        m_res = await mem_tool.call(query="PermissionEngine", top_k=3)
+        assert m_res.state == ToolResultState.SUCCESS
+        assert json.loads(m_res.content[0].text)["results"]
+
+        # PermissionEngine checks (agentscope==2.0.13 signature: PermissionEngine(context)).
+        consult_ctx = build_consult_permission_context()
+        consult_engine = PermissionEngine(consult_ctx)
+        assert (
+            await consult_engine.check_permission(writer, {"filename": "agent.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.DENY
+        assert (
+            await consult_engine.check_permission(reader, {"rel_path": "docs/guide/agentscope-stack-map.md"})
+        ).behavior == PermissionBehavior.ALLOW
+
+        builder_ctx = build_builder_permission_context(out_dir)
+        builder_engine = PermissionEngine(builder_ctx)
+        assert (
+            await builder_engine.check_permission(writer, {"filename": "agent.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.ALLOW
+        assert (
+            await builder_engine.check_permission(writer, {"filename": "../escape.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.DENY
+        assert (
+            await builder_engine.check_permission(writer, {"filename": "link.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.DENY
+        assert (
+            await builder_engine.check_permission(writer, {"filename": None, "content": "x=1"})
+        ).behavior == PermissionBehavior.DENY
+        other_writer = WriteBlueprintFileTool(other_dir)
+        assert (
+            await builder_engine.check_permission(other_writer, {"filename": "agent.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.DENY
+
+        default_engine = PermissionEngine(PermissionContext(mode=PermissionMode.DEFAULT))
+        assert (
+            await default_engine.check_permission(writer, {"filename": "agent.py", "content": "x=1"})
+        ).behavior == PermissionBehavior.ASK
+
+        # Native Toolkit builders wire tools + LocalSkillLoader cleanly.
+        consult_tk = build_consult_toolkit(indexer, mgr, user_id="alice")
+        builder_tk = build_builder_toolkit(out_dir)
+        assert {s["function"]["name"] for s in await consult_tk.get_tool_schemas()} >= {
+            "search_course_hybrid",
+            "read_course_excerpt",
+            "lookup_agentscope_api",
+            "search_memory",
+        }
+        assert {s["function"]["name"] for s in await builder_tk.get_tool_schemas()} >= {
+            "write_blueprint_file",
+        }
+        skill_text = await consult_tk.get_skill_instructions()
+        assert "architecture_advisor" in skill_text
+        assert "agentscope_codegen" in skill_text
+        assert "small_model_ops" in skill_text
+
+        # End-to-end call through Toolkit.call_tool.
+        call_block = ToolCallBlock(
+            id="tc_1",
+            name="write_blueprint_file",
+            input=json.dumps({"filename": "tk_ok.py", "content": "y = 2\n"}),
+        )
+        events = [ev async for ev in builder_tk.call_tool(call_block, AgentState())]
+        final_resp = next(ev for ev in reversed(events) if isinstance(ev, ToolResponse))
+        assert final_resp.state == ToolResultState.SUCCESS
+        assert (out_dir / "tk_ok.py").read_text(encoding="utf-8") == "y = 2\n"
+    finally:
+        await mgr.close()
