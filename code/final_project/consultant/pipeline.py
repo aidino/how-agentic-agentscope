@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import os
@@ -452,49 +451,68 @@ async def _evaluate_with_openjudge(
     judge_model: Any | None = None,
 ) -> dict[str, Any]:
     """Chấm điểm tùy chọn bằng `py-openjudge==0.2.5` (cấm `text.similarity`/`jieba`)."""
-    from openjudge.graders.agent.response.response_completeness import (
-        ResponseCompletenessGrader,
-    )
-    from openjudge.graders.code.code_bug_detection import CodeBugDetectionGrader
-    from openjudge.graders.code.code_style import CodeStyleGrader
-    from openjudge.graders.code.syntax_checker import SyntaxCheckGrader
-    from openjudge.graders.common.instruction_following import (
-        InstructionFollowingGrader,
-    )
-    from openjudge.models.schema.prompt_template import LanguageEnum
-
-    code_sections: list[str] = []
-    for fname in ("tools.py", "agent.py", "test_offline.py"):
-        fpath = output_dir / fname
-        if fpath.is_file() and not fpath.is_symlink():
-            code_sections.append(
-                f"### {fname}\n```python\n{fpath.read_text(encoding='utf-8', errors='replace')}\n```"
-            )
-    combined_code_md = "\n\n".join(code_sections)
-    full_response = f"### BLUEPRINT.md\n\n{blueprint_markdown.strip()}\n\n{combined_code_md}".strip()
-
     scores: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
+    active_judge: Any | None = judge_model
 
-    syntax_res = await SyntaxCheckGrader().aevaluate(response=combined_code_md or full_response)
-    style_res = await CodeStyleGrader().aevaluate(response=combined_code_md or full_response)
-    for name, res in (("syntax_check", syntax_res), ("code_style", style_res)):
-        score, reason, err = parse_openjudge_score(res)
-        scores[name] = {"score": score, "scale": "0..1", "reason": reason, "error": err}
-        if err:
-            errors.append(err)
+    try:
+        from openjudge.graders.agent.response.response_completeness import (
+            ResponseCompletenessGrader,
+        )
+        from openjudge.graders.code.code_bug_detection import CodeBugDetectionGrader
+        from openjudge.graders.code.code_style import CodeStyleGrader
+        from openjudge.graders.code.syntax_checker import SyntaxCheckGrader
+        from openjudge.graders.common.instruction_following import (
+            InstructionFollowingGrader,
+        )
+        from openjudge.models.schema.prompt_template import LanguageEnum
 
-    active_judge = judge_model
-    init_error: str | None = None
-    if active_judge is None:
-        try:
-            active_judge = create_openjudge_deepseek_model()
-        except Exception as exc:
-            init_error = f"OpenJudge model init failed: {type(exc).__name__}: {exc}"
-            errors.append(init_error)
+        code_sections: list[str] = []
+        for fname in ("tools.py", "agent.py", "test_offline.py"):
+            fpath = output_dir / fname
+            if fpath.is_file() and not fpath.is_symlink():
+                code_sections.append(
+                    f"### {fname}\n```python\n{fpath.read_text(encoding='utf-8', errors='replace')}\n```"
+                )
+        combined_code_md = "\n\n".join(code_sections)
+        full_response = (
+            f"### BLUEPRINT.md\n\n{blueprint_markdown.strip()}\n\n{combined_code_md}"
+        ).strip()
 
-    if active_judge is not None:
-        try:
+        for name, grader in (
+            ("syntax_check", SyntaxCheckGrader()),
+            ("code_style", CodeStyleGrader()),
+        ):
+            try:
+                res = await grader.aevaluate(response=combined_code_md or full_response)
+                score, reason, err = parse_openjudge_score(res)
+                scores[name] = {
+                    "score": score,
+                    "scale": "0..1",
+                    "reason": reason,
+                    "error": err,
+                }
+                if err:
+                    errors.append(err)
+            except Exception as exc:
+                err_msg = f"OpenJudge {name} error: {type(exc).__name__}: {exc}"
+                scores[name] = {
+                    "score": None,
+                    "scale": "0..1",
+                    "reason": err_msg,
+                    "error": err_msg,
+                }
+                errors.append(err_msg)
+
+        if active_judge is None:
+            try:
+                active_judge = create_openjudge_deepseek_model()
+            except Exception as exc:
+                errors.append(
+                    f"OpenJudge model init failed: {type(exc).__name__}: {exc}"
+                )
+
+        if active_judge is not None:
             comp_grader = ResponseCompletenessGrader(
                 model=active_judge, language=LanguageEnum.EN
             )
@@ -533,15 +551,19 @@ async def _evaluate_with_openjudge(
                 }
                 if err:
                     errors.append(err)
-        except Exception as exc:
-            err_msg = f"OpenJudge evaluation error: {type(exc).__name__}: {exc}"
-            errors.append(err_msg)
-        finally:
-            client = getattr(active_judge, "client", None)
-            if client is not None and hasattr(client, "close"):
+    except Exception as exc:
+        errors.append(f"OpenJudge evaluation error: {type(exc).__name__}: {exc}")
+    finally:
+        client = getattr(active_judge, "client", None)
+        if client is not None and hasattr(client, "close"):
+            try:
                 close_res = client.close()
                 if inspect.isawaitable(close_res):
                     await close_res
+            except Exception as close_exc:
+                errors.append(
+                    f"OpenJudge client close error: {type(close_exc).__name__}: {close_exc}"
+                )
 
     llm_vals = [
         float(item["score"])
@@ -1292,6 +1314,8 @@ async def run_deep_blueprint(
     on_event: EventCallback | None = None,
 ) -> BlueprintResult:
     """Chạy `SOPEngine` 4 bước và luôn ghi báo cáo + trạng thái đơn điệu trong `finally`."""
+    if max_repair_rounds < 0:
+        raise ValueError(f"max_repair_rounds must be >= 0, got {max_repair_rounds}.")
     started = time.perf_counter()
     sid = session_id or f"blueprint-{uuid.uuid4().hex[:12]}"
     out_dir = (
@@ -1299,7 +1323,6 @@ async def run_deep_blueprint(
         if output_dir is not None
         else (DEFAULT_OUTPUTS_DIR / sid).resolve()
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     active_model, active_cfg, backend_label, model_label = _resolve_model_and_labels(
         config=config, model=model
@@ -1321,6 +1344,7 @@ async def run_deep_blueprint(
         "judge_report": None,
     }
     error_message: str | None = None
+    started_run = False
 
     async def persist_blueprint_outcome() -> BlueprintResult:
         latency_s = round(time.perf_counter() - started, 4)
@@ -1347,23 +1371,32 @@ async def run_deep_blueprint(
         )
         report_dict["status"] = final_status
         report_dict["ok"] = is_verified
-        _atomic_write_text(
-            out_dir / "verification_report.json",
-            json.dumps(report_dict, ensure_ascii=False, indent=2),
-        )
+        try:
+            _atomic_write_text(
+                out_dir / "verification_report.json",
+                json.dumps(report_dict, ensure_ascii=False, indent=2),
+            )
+        except Exception:
+            pass
 
         judge_report: dict[str, Any] | None = run_ctx.get("judge_report")
         if judge_report is not None:
-            _atomic_write_text(
-                out_dir / "judge_report.json",
-                json.dumps(judge_report, ensure_ascii=False, indent=2),
-            )
+            try:
+                _atomic_write_text(
+                    out_dir / "judge_report.json",
+                    json.dumps(judge_report, ensure_ascii=False, indent=2),
+                )
+            except Exception:
+                pass
 
         generated_files = _list_blueprint_files(out_dir)
         attempts_used = int(run_ctx.get("attempts_used") or 0)
         blueprint_md = str(run_ctx.get("blueprint_markdown") or "")
         if not blueprint_md and (out_dir / "BLUEPRINT.md").is_file():
-            blueprint_md = (out_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
+            try:
+                blueprint_md = (out_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
+            except Exception:
+                blueprint_md = ""
 
         try:
             await active_store.upsert_session(
@@ -1424,17 +1457,21 @@ async def run_deep_blueprint(
         except Exception:
             pass
 
-        await _emit_event(
-            on_event,
-            {
-                "type": "BLUEPRINT_FINISHED",
-                "session_id": sid,
-                "status": final_status,
-                "sop_phase": sop_phase,
-                "attempts_used": attempts_used,
-                "output_dir": str(out_dir),
-            },
-        )
+        try:
+            await _emit_event(
+                on_event,
+                {
+                    "type": "BLUEPRINT_FINISHED",
+                    "session_id": sid,
+                    "status": final_status,
+                    "sop_phase": sop_phase,
+                    "attempts_used": attempts_used,
+                    "output_dir": str(out_dir),
+                },
+            )
+        except Exception:
+            pass
+
         return BlueprintResult(
             session_id=sid,
             status=final_status,
@@ -1467,6 +1504,7 @@ async def run_deep_blueprint(
             output_dir=str(out_dir),
         )
 
+        out_dir.mkdir(parents=True, exist_ok=True)
         engine, run_ctx = build_blueprint_sop(
             request_text,
             out_dir,
@@ -1479,6 +1517,7 @@ async def run_deep_blueprint(
             enable_judge=enable_judge,
             on_event=on_event,
         )
+        started_run = True
 
         async for ev in engine.reply_stream(UserMsg(name="user", content=request_text)):
             if isinstance(ev, CustomEvent):
@@ -1499,12 +1538,15 @@ async def run_deep_blueprint(
         error_message = f"{type(exc).__name__}: {exc}"
         raise _wrap_backend_error_if_needed(exc, active_cfg) from exc
     finally:
-        result = await persist_blueprint_outcome()
-        if owns_memory:
-            try:
-                await active_memory.close()
-            except Exception:
-                pass
+        try:
+            if started_run:
+                result = await persist_blueprint_outcome()
+        finally:
+            if owns_memory:
+                try:
+                    await active_memory.close()
+                except Exception:
+                    pass
 
     assert result is not None
     return result

@@ -1468,3 +1468,269 @@ async def test_deep_blueprint_openjudge_detects_swallowed_error_and_closes_clien
         assert judge_report["error"] and "boom api down" in judge_report["error"]
     finally:
         await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_guarded_finally_closes_owned_memory_and_preserves_outcome_on_event_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from final_project.consultant import pipeline as pipeline_mod
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+
+    spy_instances: list[_SpyMemoryManager] = []
+
+    class _SpyMemoryManager(ConsultantMemoryManager):
+        def __init__(self, base_dir: Path, **kwargs: object) -> None:
+            super().__init__(tmp_path / f"owned_mem_{len(spy_instances)}", use_local_embedding=False)
+            self.closed = False
+            spy_instances.append(self)
+
+        async def close(self) -> None:
+            self.closed = True
+            await super().close()
+
+    monkeypatch.setattr(pipeline_mod, "ConsultantMemoryManager", _SpyMemoryManager)
+
+    architect_out = (
+        "# Blueprint\n## Ánh xạ chương\n- Ch 2\n"
+        "## Kiến trúc\n`create_monitor_agent` `PingTool`\n"
+        "## Checklist Production\n- ok\n"
+    )
+    bp_src = tmp_path / "template_bp"
+    _write_valid_standalone_blueprint(bp_src)
+    valid_builder = (
+        "=== FILE: tools.py ===\n"
+        + (bp_src / "tools.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+        "=== FILE: agent.py ===\n"
+        + (bp_src / "agent.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+        "=== FILE: test_offline.py ===\n"
+        + (bp_src / "test_offline.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+    )
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+
+    # (a) on_event raises on BLUEPRINT_FINISHED: must preserve VERIFIED outcome & close owned memory.
+    def _raise_on_finish(ev: dict) -> None:
+        if ev.get("type") == "BLUEPRINT_FINISHED":
+            raise RuntimeError("client disconnected on finish")
+
+    res = await pipeline_mod.run_deep_blueprint(
+        "Monitor server finish err",
+        output_dir=tmp_path / "bp_finish_err",
+        model=_ScriptedModel([architect_out, valid_builder]),
+        indexer=indexer,
+        store=store,
+        user_id="alice",
+        on_event=_raise_on_finish,
+    )
+    assert res.status == "VERIFIED"
+    assert spy_instances[-1].closed is True
+    assert (
+        json.loads((Path(res.output_dir) / "verification_report.json").read_text(encoding="utf-8"))[
+            "status"
+        ]
+        == "VERIFIED"
+    )
+    rec_ok = await store.get_session(res.session_id, user_id="alice")
+    assert rec_ok is not None and rec_ok["status"] == "verified"
+
+    # (b) on_event raises mid-run AND on BLUEPRINT_FINISHED: original error propagates & owned memory closes.
+    def _raise_mid_and_finish(ev: dict) -> None:
+        if ev.get("type") == "SOP_STEP_STARTED":
+            raise RuntimeError("sse dropped mid-run")
+        if ev.get("type") == "BLUEPRINT_FINISHED":
+            raise RuntimeError("secondary callback boom")
+
+    with pytest.raises(RuntimeError, match="sse dropped mid-run"):
+        await pipeline_mod.run_deep_blueprint(
+            "Monitor server mid err",
+            output_dir=tmp_path / "bp_mid_err",
+            model=_ScriptedModel([architect_out, valid_builder]),
+            indexer=indexer,
+            store=store,
+            user_id="alice",
+            session_id="bp-mid-err",
+            on_event=_raise_mid_and_finish,
+        )
+    assert spy_instances[-1].closed is True
+    rec_fail = await store.get_session("bp-mid-err", user_id="alice")
+    assert rec_fail is not None and rec_fail["status"] == "failed"
+
+    # (c) _atomic_write_text raises OSError during outcome persistence: owned memory still closes.
+    real_atomic_write = pipeline_mod._atomic_write_text
+
+    def _fail_report_write(target: Path, content: str) -> None:
+        if target.name == "verification_report.json":
+            raise OSError("disk full")
+        real_atomic_write(target, content)
+
+    monkeypatch.setattr(pipeline_mod, "_atomic_write_text", _fail_report_write)
+    res_io = await pipeline_mod.run_deep_blueprint(
+        "Monitor server io err",
+        output_dir=tmp_path / "bp_io_err",
+        model=_ScriptedModel([architect_out, valid_builder]),
+        indexer=indexer,
+        store=store,
+        user_id="alice",
+    )
+    assert res_io.status == "VERIFIED"
+    assert spy_instances[-1].closed is True
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_rejected_preflight_does_not_clobber_existing_report(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+    from final_project.consultant.pipeline import run_deep_blueprint
+
+    bp_dir = tmp_path / "existing_bp"
+    bp_dir.mkdir()
+    sentinel_path = bp_dir / "verification_report.json"
+    sentinel_payload = {"status": "VERIFIED", "sentinel": "keep-me"}
+    sentinel_path.write_text(json.dumps(sentinel_payload), encoding="utf-8")
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    await store.upsert_session(
+        session_id="term-1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="Existing verified run",
+        backend="custom",
+        model="scripted-mock",
+        status="verified",
+        output_dir=str(bp_dir),
+    )
+
+    try:
+        with pytest.raises(ValueError, match="max_repair_rounds"):
+            await run_deep_blueprint(
+                "Invalid rounds",
+                output_dir=bp_dir,
+                model=_ScriptedModel([]),
+                indexer=indexer,
+                store=store,
+                memory_manager=mem,
+                user_id="alice",
+                max_repair_rounds=-1,
+            )
+        assert json.loads(sentinel_path.read_text(encoding="utf-8")) == sentinel_payload
+
+        with pytest.raises(ValueError, match="terminal"):
+            await run_deep_blueprint(
+                "Colliding terminal session",
+                output_dir=bp_dir,
+                model=_ScriptedModel([]),
+                indexer=indexer,
+                store=store,
+                memory_manager=mem,
+                user_id="alice",
+                session_id="term-1",
+            )
+        assert json.loads(sentinel_path.read_text(encoding="utf-8")) == sentinel_payload
+        rec = await store.get_session("term-1", user_id="alice")
+        assert rec is not None and rec["status"] == "verified"
+        traj_path = tmp_path / "mem" / "trajectories" / "consultant_trajectories.jsonl"
+        assert not traj_path.exists()
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_openjudge_grader_or_close_failure_keeps_verified_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentscope.sop import SOPPhase, SOPStepRunState
+    from openjudge.graders.code.syntax_checker import SyntaxCheckGrader
+
+    from final_project.consultant.memory import ConsultantMemoryManager
+    from final_project.consultant.pipeline import build_blueprint_sop
+    from final_project.consultant.verifier import verify_blueprint
+
+    class _TrackedClient:
+        def __init__(self, *, fail_close: bool = False) -> None:
+            self.closed = False
+            self._fail_close = fail_close
+
+        async def close(self) -> None:
+            self.closed = True
+            if self._fail_close:
+                raise RuntimeError("close boom")
+
+    class _NoopJudgeModel:
+        def __init__(self, *, fail_close: bool = False) -> None:
+            self.client = _TrackedClient(fail_close=fail_close)
+
+        async def achat(self, *args: object, **kwargs: object) -> object:
+            raise RuntimeError("llm grader skipped")
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    try:
+        bp_dir = tmp_path / "bp_judge_resilient"
+        _write_valid_standalone_blueprint(bp_dir)
+        (bp_dir / "BLUEPRINT.md").write_text(
+            "# Blueprint\n## Ánh xạ chương\n- Ch 2\n"
+            "## Kiến trúc\n`create_monitor_agent` `PingTool`\n"
+            "## Checklist Production\n- ok\n",
+            encoding="utf-8",
+        )
+        ver_report = await verify_blueprint(bp_dir, indexer.get_symbol_index())
+        assert ver_report.ok is True
+
+        # (a) Deterministic SyntaxCheckGrader raises -> FinalizeStep stays COMPLETED & client still closes.
+        async def _boom_syntax(self: object, **kwargs: object) -> object:
+            raise RuntimeError("syntax grader crashed")
+
+        monkeypatch.setattr(SyntaxCheckGrader, "aevaluate", _boom_syntax)
+        judge_a = _NoopJudgeModel(fail_close=False)
+        engine_a, ctx_a = build_blueprint_sop(
+            "Monitor server",
+            bp_dir,
+            model=_ScriptedModel([]),
+            indexer=indexer,
+            memory_manager=mem,
+            enable_judge=True,
+            judge_model=judge_a,
+        )
+        ctx_a["verification_report"] = ver_report
+        state_a = SOPStepRunState()
+        async for _ in engine_a.sop.steps[-1].reply_stream(None, state_a):
+            pass
+        assert state_a.phase is SOPPhase.COMPLETED
+        assert judge_a.client.closed is True
+        assert ctx_a["judge_report"]["ok"] is False
+        assert ctx_a["judge_report"]["overall_score"] is None
+        assert "syntax grader crashed" in ctx_a["judge_report"]["error"]
+
+        # (b) client.close() raises -> FinalizeStep still stays COMPLETED & error recorded in judge_report.
+        judge_b = _NoopJudgeModel(fail_close=True)
+        engine_b, ctx_b = build_blueprint_sop(
+            "Monitor server",
+            bp_dir,
+            model=_ScriptedModel([]),
+            indexer=indexer,
+            memory_manager=mem,
+            enable_judge=True,
+            judge_model=judge_b,
+        )
+        ctx_b["verification_report"] = ver_report
+        state_b = SOPStepRunState()
+        async for _ in engine_b.sop.steps[-1].reply_stream(None, state_b):
+            pass
+        assert state_b.phase is SOPPhase.COMPLETED
+        assert judge_b.client.closed is True
+        assert ctx_b["judge_report"]["ok"] is False
+        assert ctx_b["judge_report"]["overall_score"] is None
+        assert "close boom" in ctx_b["judge_report"]["error"]
+    finally:
+        await mem.close()
