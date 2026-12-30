@@ -1734,3 +1734,295 @@ async def test_deep_blueprint_openjudge_grader_or_close_failure_keeps_verified_s
         assert "close boom" in ctx_b["judge_report"]["error"]
     finally:
         await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_healthz_async_blueprint_and_user_isolation(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    import httpx
+
+    from final_project.consultant.service import create_consultant_app
+
+    def _factory(_cfg: object) -> _ScriptedModel:
+        return _ScriptedModel(["Tư vấn từ `docs/part01/chapter01.md`."])
+
+    evil_dir = Path("/tmp/evil_escape")
+    assert not evil_dir.exists()
+
+    app = create_consultant_app(
+        db_path=tmp_path / "svc.db",
+        work_dir=tmp_path / "work",
+        index_dir=tmp_path / "idx",
+        config=resolve_backend_config(backend="vllm", env_path=tmp_path / "empty.env"),
+        model_factory=_factory,
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            # 1. /healthz needs NO X-User-ID (unlike create_app /health which needs X-User-ID)
+            hz = await client.get("/healthz")
+            assert hz.status_code == 200
+            hz_data = hz.json()
+            assert hz_data["status"] == "ok"
+            assert hz_data["backend"] == "vllm"
+            assert hz_data["model"] == LOCAL_PROFILES["e4b"]["vllm_model"]
+            assert isinstance(hz_data["bwrap_available"], bool)
+            assert hz_data["index_ready"] is False
+
+            # 2. Consult scoped to alice
+            r = await client.post(
+                "/api/v1/consult",
+                json={"question": "Agent là gì?"},
+                headers={"X-User-ID": "alice"},
+            )
+            assert r.status_code == 200
+            r_data = r.json()
+            sid = r_data["session_id"]
+            assert "docs/part01/chapter01.md" in r_data["citations"]
+
+            # 3. Bob cannot view Alice's session, list, or SSE events
+            r_bob = await client.get(
+                f"/api/v1/sessions/{sid}", headers={"X-User-ID": "bob"}
+            )
+            assert r_bob.status_code == 404
+            r_bob_ev = await client.get(
+                f"/api/v1/sessions/{sid}/events", headers={"X-User-ID": "bob"}
+            )
+            assert r_bob_ev.status_code == 404
+            r_bob_list = await client.get(
+                "/api/v1/sessions", headers={"X-User-ID": "bob"}
+            )
+            assert r_bob_list.status_code == 200
+            assert r_bob_list.json()["sessions"] == []
+
+            r_alice = await client.get(
+                f"/api/v1/sessions/{sid}", headers={"X-User-ID": "alice"}
+            )
+            assert r_alice.status_code == 200
+            r_alice_list = await client.get(
+                "/api/v1/sessions", headers={"X-User-ID": "alice"}
+            )
+            assert r_alice_list.status_code == 200
+            assert any(
+                s["session_id"] == sid for s in r_alice_list.json()["sessions"]
+            )
+
+            # 4. Async blueprint returns 202 and ignores any injected out_dir field
+            r_bp = await client.post(
+                "/api/v1/blueprint",
+                json={"request": "Tạo agent", "out_dir": str(evil_dir)},
+                headers={"X-User-ID": "alice"},
+            )
+            assert r_bp.status_code == 202
+            bp_body = r_bp.json()
+            bp_sid = bp_body["session_id"]
+            assert bp_body["status"] == "pending"
+
+            st: dict = {}
+            for _ in range(100):
+                st = (
+                    await client.get(
+                        f"/api/v1/sessions/{bp_sid}", headers={"X-User-ID": "alice"}
+                    )
+                ).json()
+                if st["status"] in ("verified", "failed"):
+                    break
+                await asyncio.sleep(0.05)
+            assert st["status"] in ("verified", "failed")
+            assert st["output_dir"].startswith(str((tmp_path / "work").resolve()))
+            assert not evil_dir.exists()
+
+            # 5. SSE events endpoint delivers step events + terminal event for Alice
+            ev_resp = await client.get(
+                f"/api/v1/sessions/{bp_sid}/events", headers={"X-User-ID": "alice"}
+            )
+            assert ev_resp.status_code == 200
+            assert "text/event-stream" in ev_resp.headers.get("content-type", "")
+            sse_events = [
+                json.loads(line[len("data: ") :])
+                for line in ev_resp.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert any(
+                e.get("type") in ("BLUEPRINT_FINISHED", "BLUEPRINT_FAILED")
+                for e in sse_events
+            )
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_wait_blueprint_returns_200_and_isolates_out_dir(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from final_project.consultant.service import create_consultant_app
+
+    architect_out = (
+        "# Blueprint\n## Ánh xạ chương\n- Ch 2\n"
+        "## Kiến trúc\n`create_monitor_agent` `PingTool`\n"
+        "## Checklist Production\n- ok\n"
+    )
+    bp_src = tmp_path / "template_bp"
+    _write_valid_standalone_blueprint(bp_src)
+    valid_builder = (
+        "=== FILE: tools.py ===\n"
+        + (bp_src / "tools.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+        "=== FILE: agent.py ===\n"
+        + (bp_src / "agent.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+        "=== FILE: test_offline.py ===\n"
+        + (bp_src / "test_offline.py").read_text(encoding="utf-8")
+        + "\n=== END FILE ===\n"
+    )
+
+    app = create_consultant_app(
+        db_path=tmp_path / "svc_wait.db",
+        work_dir=tmp_path / "work_wait",
+        index_dir=tmp_path / "idx_wait",
+        config=resolve_backend_config(backend="vllm", env_path=tmp_path / "empty.env"),
+        model_factory=lambda _c: _ScriptedModel([architect_out, valid_builder]),
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r = await client.post(
+                "/api/v1/blueprint?wait=true",
+                json={
+                    "request": "Monitor server",
+                    "out_dir": "/tmp/should_be_ignored_wait",
+                },
+                headers={"X-User-ID": "alice"},
+            )
+            assert r.status_code == 200
+            data = r.json()
+            assert data["status"] == "VERIFIED"
+            assert data["output_dir"].startswith(
+                str((tmp_path / "work_wait" / "blueprints").resolve())
+            )
+            assert set(data["generated_files"]) >= {
+                "BLUEPRINT.md",
+                "agent.py",
+                "tools.py",
+                "test_offline.py",
+                "verification_report.json",
+            }
+            # Default X-User-ID ("default") cannot read Alice's session
+            r_def = await client.get(f"/api/v1/sessions/{data['session_id']}")
+            assert r_def.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_serializes_concurrent_local_gpu_requests(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    import httpx
+    from agentscope.message import TextBlock
+
+    from final_project.consultant.service import create_consultant_app
+
+    active = 0
+    max_active = 0
+
+    class _SlowModel(_ScriptedModel):
+        async def __call__(self, *a: object, **kw: object) -> ChatResponse:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.08)
+            active -= 1
+            return ChatResponse(
+                content=[TextBlock(text="ok `docs/part01/chapter01.md`")],
+                is_last=True,
+            )
+
+    app = create_consultant_app(
+        db_path=tmp_path / "svc_conc.db",
+        work_dir=tmp_path / "work_conc",
+        index_dir=tmp_path / "idx_conc",
+        config=resolve_backend_config(backend="vllm", env_path=tmp_path / "empty.env"),
+        model_factory=lambda _c: _SlowModel([]),
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r1, r2 = await asyncio.gather(
+                client.post("/api/v1/consult", json={"question": "q1"}),
+                client.post("/api/v1/consult", json={"question": "q2"}),
+            )
+            assert r1.status_code == 200 and r2.status_code == 200
+            assert max_active == 1
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_returns_503_actionable_message_when_vllm_offline(
+    tmp_path: Path,
+) -> None:
+    import httpx
+    import openai
+
+    from final_project.consultant.service import create_consultant_app
+
+    def _make_down_model(exc_factory: object) -> _ScriptedModel:
+        class _DownModel(_ScriptedModel):
+            async def __call__(self, *a: object, **kw: object) -> ChatResponse:
+                raise exc_factory()  # type: ignore[operator]
+
+        return _DownModel([])
+
+    for exc_factory in (
+        lambda: ConnectionRefusedError("Connection refused 127.0.0.1:8000"),
+        lambda: httpx.ConnectError("Cannot connect 127.0.0.1:8000"),
+        lambda: openai.APIConnectionError(
+            request=httpx.Request("POST", "http://127.0.0.1:8000/v1/chat/completions")
+        ),
+    ):
+        app = create_consultant_app(
+            db_path=tmp_path / f"svc_{abs(hash(exc_factory))}.db",
+            work_dir=tmp_path / f"work_{abs(hash(exc_factory))}",
+            index_dir=tmp_path / f"idx_{abs(hash(exc_factory))}",
+            config=resolve_backend_config(
+                backend="vllm", env_path=tmp_path / "empty.env"
+            ),
+            model_factory=lambda _c, ef=exc_factory: _make_down_model(ef),
+            embedding_model=_make_fake_embed(),
+            use_local_embedding_reme=False,
+        )
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                r = await client.post("/api/v1/consult", json={"question": "test"})
+                assert r.status_code == 503
+                assert "serve_vllm.sh" in r.json()["detail"]
+
+
+def test_cli_parser_supports_all_subcommands_and_backend_flags() -> None:
+    from final_project.consultant.cli import build_parser
+
+    p = build_parser()
+    for argv in (
+        ["index"],
+        ["probe", "--backend", "vllm", "--profile", "e2b"],
+        ["consult", "ReAct là gì?", "--backend", "deepseek"],
+        ["blueprint", "Server monitor", "--judge", "--out-dir", "/tmp/x"],
+        ["console", "--backend", "vllm"],
+        ["serve", "--port", "8080"],
+    ):
+        ns = p.parse_args(argv)
+        assert ns.command == argv[0]
