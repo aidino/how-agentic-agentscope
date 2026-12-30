@@ -46,7 +46,14 @@ LOCAL_PROFILES: dict[str, dict[str, Any]] = {
 
 _THOUGHT_START_TOKEN = "<|channel>thought"
 _THOUGHT_END_TOKEN = "<channel|>"
-_FENCE_OPEN_RE = re.compile(r"(`{3,}|~{3,})[^\n]*\n")
+_LINE_FENCE_OPEN_RE = re.compile(
+    r"^[ \t]*(?:(`{3,})[^`\r\n]*|(~{3,})[^\r\n]*)\r?\n",
+    re.MULTILINE,
+)
+_POS_FENCE_OPEN_RE = re.compile(
+    r"[ \t]*(?:(`{3,})[^`\r\n]*|(~{3,})[^\r\n]*)\r?\n"
+)
+_PY_LEX_RE = re.compile(r"#|\"\"\"|'''|\"|'")
 
 __all__ = [
     "BackendConfig",
@@ -58,6 +65,7 @@ __all__ = [
     "format_local_backend_error",
     "resolve_backend_config",
     "strip_gemma_thought_channels",
+    "strip_python_thought_channels",
 ]
 
 
@@ -250,12 +258,19 @@ def create_consultant_model(
         )
     else:
         if backend is not None or profile is not None:
+            same_backend = (
+                backend is None or _normalize_backend(backend) == config.backend
+            )
             cfg = resolve_backend_config(
                 backend=backend or config.backend,
                 profile=profile or config.profile,
-                model=model if model is not None else (None if profile is not None else config.model),
-                base_url=config.base_url if (backend is None or _normalize_backend(backend) == config.backend) else None,
-                context_size=config.context_size,
+                model=(
+                    model
+                    if model is not None
+                    else (config.model if (same_backend and profile is None) else None)
+                ),
+                base_url=config.base_url if same_backend else None,
+                context_size=config.context_size if same_backend else None,
                 max_tokens=config.max_tokens if max_tokens is None else max_tokens,
                 temperature=config.temperature if temperature is None else temperature,
                 env_path=env_path,
@@ -299,18 +314,29 @@ def create_consultant_model(
 
 
 def strip_gemma_thought_channels(text: str) -> str:
-    """Loại bỏ `<|channel>thought...<channel|>` ngoài fenced code blocks."""
+    """Loại bỏ `<|channel>thought...<channel|>` trong output LLM/Markdown ngoài fenced code blocks.
+
+    Hàm này dành cho văn bản Markdown/LLM trước khi trích xuất block code (ví dụ `BLUEPRINT.md`).
+    Các fenced code blocks (```` ``` ```` và `~~~`, gồm cả block rỗng và CRLF) được giữ nguyên văn.
+    Nếu cần làm sạch mã nguồn Python thô nằm ngoài Markdown fence, hãy dùng
+    `strip_python_thought_channels` để tránh cắt nhầm bên trong chuỗi literal Python.
+    """
     if not text or _THOUGHT_START_TOKEN not in text:
         return text
 
     chunks: list[str] = []
     pos = 0
     length = len(text)
-    stripped_any = False
+    just_stripped_thought = False
+    stripped_leading_thought = False
 
     while pos < length:
         thought_idx = text.find(_THOUGHT_START_TOKEN, pos)
-        fence_match = _FENCE_OPEN_RE.search(text, pos)
+        fence_match = (
+            _POS_FENCE_OPEN_RE.match(text, pos) if just_stripped_thought else None
+        )
+        if fence_match is None:
+            fence_match = _LINE_FENCE_OPEN_RE.search(text, pos)
         fence_idx = fence_match.start() if fence_match else -1
 
         if thought_idx == -1 and fence_idx == -1:
@@ -319,6 +345,8 @@ def strip_gemma_thought_channels(text: str) -> str:
 
         # Process whichever token appears earlier in the stream.
         if thought_idx != -1 and (fence_idx == -1 or thought_idx < fence_idx):
+            if pos == 0 and thought_idx == 0:
+                stripped_leading_thought = True
             chunks.append(text[pos:thought_idx])
             end_idx = text.find(
                 _THOUGHT_END_TOKEN, thought_idx + len(_THOUGHT_START_TOKEN)
@@ -328,29 +356,91 @@ def strip_gemma_thought_channels(text: str) -> str:
                 chunks.append(text[thought_idx:])
                 break
             pos = end_idx + len(_THOUGHT_END_TOKEN)
-            stripped_any = True
+            just_stripped_thought = True
         else:
             assert fence_match is not None
+            just_stripped_thought = False
             chunks.append(text[pos:fence_idx])
-            marker = fence_match.group(1)
+            marker = fence_match.group(1) or fence_match.group(2)
             fence_char = marker[0]
             fence_len = len(marker)
             close_re = re.compile(
-                rf"\n[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*(?:\n|$)"
+                rf"\r?\n[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*(?=\r?\n|$)"
             )
-            close_match = close_re.search(text, fence_match.end())
+            close_match = close_re.search(text, fence_match.end() - 1)
             if close_match is None:
                 chunks.append(text[fence_idx:])
                 break
-            # Keep trailing newline after closing fence outside the fence slice so scanning resumes cleanly.
             block_end = close_match.end()
-            if text[block_end - 1 : block_end] == "\n":
-                block_end -= 1
             chunks.append(text[fence_idx:block_end])
             pos = block_end
 
     result = "".join(chunks)
-    if stripped_any:
+    if stripped_leading_thought:
+        result = result.lstrip("\r\n")
+    return result
+
+
+def strip_python_thought_channels(source: str) -> str:
+    """Loại bỏ `<|channel>thought...<channel|>` trong mã nguồn Python thô ngoài string/comment."""
+    if not source or _THOUGHT_START_TOKEN not in source:
+        return source
+
+    chunks: list[str] = []
+    pos = 0
+    length = len(source)
+    stripped_leading_thought = False
+
+    while pos < length:
+        thought_idx = source.find(_THOUGHT_START_TOKEN, pos)
+        if thought_idx == -1:
+            chunks.append(source[pos:])
+            break
+
+        lex_match = _PY_LEX_RE.search(source, pos, thought_idx)
+        if lex_match is None:
+            if pos == 0 and thought_idx == 0:
+                stripped_leading_thought = True
+            chunks.append(source[pos:thought_idx])
+            end_idx = source.find(
+                _THOUGHT_END_TOKEN, thought_idx + len(_THOUGHT_START_TOKEN)
+            )
+            if end_idx == -1:
+                chunks.append(source[thought_idx:])
+                break
+            pos = end_idx + len(_THOUGHT_END_TOKEN)
+            continue
+
+        token = lex_match.group(0)
+        token_start = lex_match.start()
+        chunks.append(source[pos:token_start])
+
+        if token == "#":
+            newline_idx = source.find("\n", token_start)
+            if newline_idx == -1:
+                chunks.append(source[token_start:])
+                break
+            chunks.append(source[token_start : newline_idx + 1])
+            pos = newline_idx + 1
+            continue
+
+        quote = token
+        quote_len = len(quote)
+        scan = token_start + quote_len
+        while scan < length:
+            ch = source[scan]
+            if ch == "\\":
+                scan += 2
+                continue
+            if source.startswith(quote, scan):
+                scan += quote_len
+                break
+            scan += 1
+        chunks.append(source[token_start:scan])
+        pos = scan
+
+    result = "".join(chunks)
+    if stripped_leading_thought:
         result = result.lstrip("\r\n")
     return result
 

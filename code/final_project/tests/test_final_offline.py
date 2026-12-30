@@ -7,11 +7,13 @@ import pytest
 from agentscope.model import DeepSeekChatModel, OpenAIChatModel
 
 from final_project.consultant.config import (
+    DEFAULT_DEEPSEEK_CONTEXT_SIZE,
     LOCAL_PROFILES,
     create_consultant_model,
     format_local_backend_error,
     resolve_backend_config,
     strip_gemma_thought_channels,
+    strip_python_thought_channels,
 )
 
 
@@ -110,3 +112,91 @@ def test_resolve_backend_accepts_local_alias_and_validates_inputs(
         resolve_backend_config(backend="unknown", env_path=env_file)
     with pytest.raises(ValueError, match="profile"):
         resolve_backend_config(profile="e99b", env_path=env_file)
+
+
+def test_strip_gemma_thought_channels_edge_cases_fences_and_crlf() -> None:
+    # Empty fenced block followed by a thought marker must still strip the thought marker.
+    empty_fence = "```python\n```\n<|channel>thought\nsecret\n<channel|>\nOk."
+    cleaned_empty = strip_gemma_thought_channels(empty_fence)
+    assert "secret" not in cleaned_empty
+    assert cleaned_empty.startswith("```python\n```\n")
+    assert cleaned_empty.endswith("Ok.")
+
+    # Mid-line backticks before a thought marker must not open a fenced code block.
+    midline_ticks = "Prefix ```midline\n<|channel>thought\nhidden\n<channel|>\nVisible."
+    cleaned_midline = strip_gemma_thought_channels(midline_ticks)
+    assert "hidden" not in cleaned_midline
+    assert cleaned_midline.startswith("Prefix ```midline\n")
+    assert cleaned_midline.endswith("Visible.")
+
+    # Inline backtick code at start-of-line has backticks in info-string so must not open a fence.
+    inline_code = "```code``` inline.\n<|channel>thought\nhidden\n<channel|>\nEnd."
+    cleaned_inline = strip_gemma_thought_channels(inline_code)
+    assert "hidden" not in cleaned_inline
+    assert cleaned_inline.startswith("```code``` inline.\n")
+    assert cleaned_inline.endswith("End.")
+
+    # CRLF fenced blocks keep literal markers inside and strip thought channels outside.
+    crlf_text = (
+        "```python\r\nx = '<|channel>thought\\nkeep\\n<channel|>'\r\n```\r\n"
+        "<|channel>thought\r\nremove me\r\n<channel|>\r\nAfter."
+    )
+    cleaned_crlf = strip_gemma_thought_channels(crlf_text)
+    assert "x = '<|channel>thought\\nkeep\\n<channel|>'" in cleaned_crlf
+    assert "remove me" not in cleaned_crlf
+    assert cleaned_crlf.endswith("After.")
+
+    # Empty CRLF fence followed by a thought block.
+    empty_crlf = "```python\r\n```\r\n<|channel>thought\r\nhidden\r\n<channel|>\r\nDone."
+    cleaned_empty_crlf = strip_gemma_thought_channels(empty_crlf)
+    assert "hidden" not in cleaned_empty_crlf
+    assert cleaned_empty_crlf.endswith("Done.")
+
+
+def test_strip_python_thought_channels_protects_string_literals_and_comments() -> None:
+    raw_python = (
+        "<|channel>thought\nPlan imports.\n<channel|>\n"
+        "# Comment <|channel>thought keep comment <channel|>\n"
+        "SINGLE = 'escaped \\' <|channel>thought keep single <channel|>'\n"
+        'PATTERN = "<|channel>thought\\nkeep double\\n<channel|>"\n'
+        "DOC = '''<|channel>thought\nkeep triple\n<channel|>'''\n"
+        "def ok():\n    return PATTERN\n"
+    )
+    cleaned = strip_python_thought_channels(raw_python)
+    assert "Plan imports." not in cleaned
+    assert "# Comment <|channel>thought keep comment <channel|>" in cleaned
+    assert "SINGLE = 'escaped \\' <|channel>thought keep single <channel|>'" in cleaned
+    assert 'PATTERN = "<|channel>thought\\nkeep double\\n<channel|>"' in cleaned
+    assert "DOC = '''<|channel>thought\nkeep triple\n<channel|>'''" in cleaned
+    assert "def ok():" in cleaned
+
+
+def test_create_consultant_model_cross_backend_switches_do_not_leak_model_or_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_CONTEXT_SIZE", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("DEEPSEEK_API_KEY=sk-test-fake-key\n", encoding="utf-8")
+
+    # vllm -> deepseek must not leak Gemma model or vLLM context_size/base_url.
+    vllm_cfg = resolve_backend_config(
+        backend="vllm", profile="e4b", context_size=4096, env_path=env_file
+    )
+    switched_ds = create_consultant_model(
+        vllm_cfg, backend="deepseek", env_path=env_file
+    )
+    assert isinstance(switched_ds, DeepSeekChatModel)
+    assert switched_ds.model == "deepseek-chat"
+    assert switched_ds.context_size == DEFAULT_DEEPSEEK_CONTEXT_SIZE
+
+    # deepseek -> vllm must not leak deepseek-chat model, https://api.deepseek.com, or 65536 context.
+    ds_cfg = resolve_backend_config(backend="deepseek", env_path=env_file)
+    switched_vllm = create_consultant_model(
+        ds_cfg, backend="vllm", profile="e2b", env_path=env_file
+    )
+    assert isinstance(switched_vllm, OpenAIChatModel)
+    assert switched_vllm.model == LOCAL_PROFILES["e2b"]["vllm_model"]
+    assert switched_vllm.context_size == LOCAL_PROFILES["e2b"]["context_size"]
+    assert str(switched_vllm.credential.base_url).rstrip("/") == "http://127.0.0.1:8000/v1"
