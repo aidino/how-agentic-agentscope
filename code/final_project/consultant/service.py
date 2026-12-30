@@ -127,6 +127,18 @@ def _extract_connection_error(exc: BaseException) -> Exception | None:
     return None
 
 
+def _format_connection_error(exc: Exception, config: BackendConfig) -> str:
+    """Định dạng lỗi kết nối theo đúng backend (`vllm` local vs `deepseek` cloud)."""
+    if config.backend == "vllm":
+        return format_local_backend_error(exc, config)
+    return (
+        f"Không thể kết nối tới DeepSeek Cloud tại {config.base_url} "
+        f"(model={config.model}): {type(exc).__name__}: {exc}\n"
+        "Hãy kiểm tra kết nối mạng, giá trị DEEPSEEK_API_KEY trong .env, "
+        "hoặc chuyển sang backend cục bộ bằng cờ --backend vllm."
+    )
+
+
 def _compute_server_blueprint_dir(
     work_dir: Path,
     *,
@@ -218,6 +230,7 @@ def create_consultant_app(
     )
     index_lock = asyncio.Lock()
     background_tasks: dict[str, asyncio.Task[Any]] = {}
+    active_sessions: set[str] = set()
     session_events: dict[str, list[dict[str, Any]]] = {}
     session_subscribers: dict[str, set[asyncio.Queue[dict[str, Any] | None]]] = {}
     session_done: set[str] = set()
@@ -298,6 +311,30 @@ def create_consultant_app(
         except Exception:
             logger.exception("Failed to mark session %s as failed", session_id)
 
+    async def _persist_cancelled_session(
+        *,
+        session_id: str,
+        user_id: str,
+        mode: str,
+        prompt: str,
+        output_dir: Path | None,
+    ) -> None:
+        persist_task = asyncio.create_task(
+            _mark_failed_if_non_terminal(
+                session_id=session_id,
+                user_id=user_id,
+                mode=mode,
+                prompt=prompt,
+                output_dir=output_dir,
+                error_text="cancelled",
+            )
+        )
+        while not persist_task.done():
+            try:
+                await asyncio.shield(persist_task)
+            except asyncio.CancelledError:
+                continue
+
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -341,6 +378,7 @@ def create_consultant_app(
         user_id: str = Depends(_resolve_user_id),
     ) -> dict[str, Any]:
         sid = f"consult-{uuid.uuid4().hex[:12]}"
+        active_sessions.add(sid)
 
         def _on_consult_event(ev: dict[str, Any]) -> None:
             event_payload = dict(ev)
@@ -372,7 +410,7 @@ def create_consultant_app(
         except Exception as exc:
             conn_err = _extract_connection_error(exc)
             detail = (
-                format_local_backend_error(conn_err, cfg)
+                _format_connection_error(conn_err, cfg)
                 if conn_err is not None
                 else f"{type(exc).__name__}: {exc}"
             )
@@ -396,6 +434,8 @@ def create_consultant_app(
             if conn_err is not None:
                 raise HTTPException(status_code=503, detail=detail) from exc
             raise
+        finally:
+            active_sessions.discard(sid)
 
     @app.post("/api/v1/blueprint")
     async def blueprint_endpoint(
@@ -420,6 +460,7 @@ def create_consultant_app(
             status="pending",
             output_dir=str(out_dir),
         )
+        active_sessions.add(sid)
         _publish_event(
             sid,
             {
@@ -474,10 +515,28 @@ def create_consultant_app(
         if wait:
             try:
                 result = await _execute_blueprint()
+            except asyncio.CancelledError:
+                await _persist_cancelled_session(
+                    session_id=sid,
+                    user_id=user_id,
+                    mode="blueprint",
+                    prompt=payload.request,
+                    output_dir=out_dir,
+                )
+                _publish_event(
+                    sid,
+                    {
+                        "type": "BLUEPRINT_FAILED",
+                        "session_id": sid,
+                        "error": "cancelled",
+                    },
+                    terminal=True,
+                )
+                raise
             except Exception as exc:
                 conn_err = _extract_connection_error(exc)
                 detail = (
-                    format_local_backend_error(conn_err, cfg)
+                    _format_connection_error(conn_err, cfg)
                     if conn_err is not None
                     else f"{type(exc).__name__}: {exc}"
                 )
@@ -501,12 +560,21 @@ def create_consultant_app(
                 if conn_err is not None:
                     raise HTTPException(status_code=503, detail=detail) from exc
                 raise
+            finally:
+                active_sessions.discard(sid)
             return JSONResponse(status_code=200, content=asdict(result))
 
         async def _run_background() -> None:
             try:
                 await _execute_blueprint()
             except asyncio.CancelledError:
+                await _persist_cancelled_session(
+                    session_id=sid,
+                    user_id=user_id,
+                    mode="blueprint",
+                    prompt=payload.request,
+                    output_dir=out_dir,
+                )
                 _publish_event(
                     sid,
                     {
@@ -520,7 +588,7 @@ def create_consultant_app(
             except Exception as exc:
                 conn_err = _extract_connection_error(exc)
                 detail = (
-                    format_local_backend_error(conn_err, cfg)
+                    _format_connection_error(conn_err, cfg)
                     if conn_err is not None
                     else f"{type(exc).__name__}: {exc}"
                 )
@@ -544,6 +612,7 @@ def create_consultant_app(
                 )
             finally:
                 background_tasks.pop(sid, None)
+                active_sessions.discard(sid)
 
         background_tasks[sid] = asyncio.create_task(
             _run_background(),
@@ -591,6 +660,7 @@ def create_consultant_app(
         session_subscribers.setdefault(session_id, set()).add(queue)
         history = list(session_events.get(session_id, ()))
         is_done = session_id in session_done
+        is_active = session_id in active_sessions
         row_is_terminal = row["status"] not in _NON_TERMINAL_STATUSES
 
         async def _event_stream() -> AsyncIterator[str]:
@@ -605,6 +675,18 @@ def create_consultant_app(
                             "type": "SESSION_TERMINAL",
                             "session_id": session_id,
                             "status": row["status"],
+                            "output_dir": row.get("output_dir"),
+                            "result": row.get("result"),
+                        }
+                    )
+                    return
+                if not row_is_terminal and not is_active:
+                    yield _format_sse(
+                        {
+                            "type": "SESSION_TERMINAL",
+                            "session_id": session_id,
+                            "status": row["status"],
+                            "error": "orphaned session (no active task in this process)",
                             "output_dir": row.get("output_dir"),
                             "result": row.get("result"),
                         }

@@ -2026,3 +2026,212 @@ def test_cli_parser_supports_all_subcommands_and_backend_flags() -> None:
     ):
         ns = p.parse_args(argv)
         assert ns.command == argv[0]
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_deepseek_connection_error_does_not_suggest_vllm(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from final_project.consultant.service import create_consultant_app
+
+    env_file = tmp_path / "ds.env"
+    env_file.write_text("DEEPSEEK_API_KEY=sk-test-fake\n", encoding="utf-8")
+
+    class _DownCloudModel(_ScriptedModel):
+        async def __call__(self, *a: object, **kw: object) -> ChatResponse:
+            raise httpx.ConnectError("Cannot reach api.deepseek.com")
+
+    app = create_consultant_app(
+        db_path=tmp_path / "svc_ds.db",
+        work_dir=tmp_path / "work_ds",
+        index_dir=tmp_path / "idx_ds",
+        config=resolve_backend_config(backend="deepseek", env_path=env_file),
+        model_factory=lambda _c: _DownCloudModel([]),
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r_consult = await client.post("/api/v1/consult", json={"question": "test"})
+            assert r_consult.status_code == 503
+            detail_consult = r_consult.json()["detail"]
+            assert "serve_vllm.sh" not in detail_consult
+            assert "DEEPSEEK_API_KEY" in detail_consult
+            assert "--backend vllm" in detail_consult
+
+            r_bp = await client.post(
+                "/api/v1/blueprint?wait=true", json={"request": "Monitor server"}
+            )
+            assert r_bp.status_code == 503
+            detail_bp = r_bp.json()["detail"]
+            assert "serve_vllm.sh" not in detail_bp
+            assert "DEEPSEEK_API_KEY" in detail_bp
+            assert "--backend vllm" in detail_bp
+
+
+@pytest.mark.asyncio
+async def test_fastapi_service_shutdown_cancels_queued_blueprint_and_restart_events_do_not_hang(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    import httpx
+    from agentscope.message import TextBlock
+
+    from final_project.consultant.memory import ConsultationStore
+    from final_project.consultant.service import create_consultant_app
+
+    db_path = tmp_path / "svc_cancel.db"
+    work_dir = tmp_path / "work_cancel"
+    index_dir = tmp_path / "idx_cancel"
+
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    call_count = 0
+
+    class _BlockingModel(_ScriptedModel):
+        async def __call__(self, *a: object, **kw: object) -> ChatResponse:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                first_started.set()
+                await release_first.wait()
+            return ChatResponse(
+                content=[TextBlock(text="ok `docs/part01/chapter01.md`")],
+                is_last=True,
+            )
+
+    app = create_consultant_app(
+        db_path=db_path,
+        work_dir=work_dir,
+        index_dir=index_dir,
+        config=resolve_backend_config(backend="vllm", env_path=tmp_path / "empty.env"),
+        model_factory=lambda _c: _BlockingModel([]),
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    store = ConsultationStore(db_path)
+
+    lifespan_cm = app.router.lifespan_context(app)
+    await lifespan_cm.__aenter__()
+    exited_lifespan = False
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            # 1. Hold local GPU semaphore with consult request.
+            holder = asyncio.create_task(
+                client.post(
+                    "/api/v1/consult",
+                    json={"question": "hold lock"},
+                    headers={"X-User-ID": "alice"},
+                )
+            )
+            try:
+                await asyncio.wait_for(first_started.wait(), timeout=15.0)
+
+                # 2. Queue a ?wait=true blueprint behind the semaphore and cancel it.
+                wait_task = asyncio.create_task(
+                    client.post(
+                        "/api/v1/blueprint?wait=true",
+                        json={"request": "wait cancel"},
+                        headers={"X-User-ID": "alice"},
+                    )
+                )
+                wait_sid: str | None = None
+                for _ in range(40):
+                    rows = await store.list_sessions(user_id="alice", limit=20)
+                    pending_bps = [
+                        r
+                        for r in rows
+                        if r["mode"] == "blueprint" and r["status"] == "pending"
+                    ]
+                    if pending_bps:
+                        wait_sid = pending_bps[0]["session_id"]
+                        break
+                    await asyncio.sleep(0.02)
+                assert wait_sid is not None
+                await asyncio.sleep(0.02)
+                wait_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await wait_task
+                wait_row = await store.get_session(wait_sid, user_id="alice")
+                assert wait_row is not None
+                assert wait_row["status"] == "failed"
+                assert wait_row["result"]["error"] == "cancelled"
+
+                # 3. Queue an async 202 blueprint behind the semaphore and trigger shutdown
+                # while holder still owns the GPU semaphore (guaranteed queued in "pending").
+                r_bp = await client.post(
+                    "/api/v1/blueprint",
+                    json={"request": "queued shutdown"},
+                    headers={"X-User-ID": "alice"},
+                )
+                assert r_bp.status_code == 202
+                queued_sid = r_bp.json()["session_id"]
+                await asyncio.sleep(0.05)
+                pre_exit_row = await store.get_session(queued_sid, user_id="alice")
+                assert pre_exit_row is not None and pre_exit_row["status"] == "pending"
+
+                exited_lifespan = True
+                await lifespan_cm.__aexit__(None, None, None)
+            finally:
+                release_first.set()
+                holder.cancel()
+                try:
+                    await holder
+                except asyncio.CancelledError:
+                    pass
+    finally:
+        if not exited_lifespan:
+            await lifespan_cm.__aexit__(None, None, None)
+
+    queued_row = await store.get_session(queued_sid, user_id="alice")
+    assert queued_row is not None
+    assert queued_row["status"] == "failed"
+    assert queued_row["result"]["error"] == "cancelled"
+
+    # 4. Simulate a hard-crash orphan still marked "pending" in SQLite after restart.
+    await store.upsert_session(
+        session_id="orphan-pending-1",
+        user_id="alice",
+        mode="blueprint",
+        prompt="crashed mid-queue",
+        backend="vllm",
+        model="mock",
+        status="pending",
+    )
+    restarted_app = create_consultant_app(
+        db_path=db_path,
+        work_dir=work_dir,
+        index_dir=index_dir,
+        config=resolve_backend_config(backend="vllm", env_path=tmp_path / "empty.env"),
+        model_factory=lambda _c: _ScriptedModel(["ok"]),
+        embedding_model=_make_fake_embed(),
+        use_local_embedding_reme=False,
+    )
+    async with restarted_app.router.lifespan_context(restarted_app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=restarted_app), base_url="http://test"
+        ) as client:
+            ev_resp = await asyncio.wait_for(
+                client.get(
+                    "/api/v1/sessions/orphan-pending-1/events",
+                    headers={"X-User-ID": "alice"},
+                ),
+                timeout=2.0,
+            )
+            assert ev_resp.status_code == 200
+            assert "text/event-stream" in ev_resp.headers.get("content-type", "")
+            events = [
+                json.loads(line[len("data: ") :])
+                for line in ev_resp.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert events
+            assert events[-1]["type"] == "SESSION_TERMINAL"
+            assert "orphaned" in events[-1]["error"]
