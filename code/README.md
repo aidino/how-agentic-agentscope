@@ -42,7 +42,7 @@ Thư mục `code/` chứa tiện ích dùng chung tối giản (`shared/`), 10 t
 | Ch 10 — Agent Infra | `--extra dev --extra infra` | `uv run pytest code/chapter10/tests/test_ch10_offline.py -v` | ✅ |
 | **Final Project — AI-Agent Consultant** | `--extra dev --extra rag --extra memory --extra infra` | `uv run pytest code/final_project/tests/test_final_offline.py -v` | ✅ |
 
-> **Chạy toàn bộ 12 bộ kiểm thử offline (0 LLM token; kết quả mới nhất: `176 passed, 1 deselected in 60.25s`):**
+> **Chạy toàn bộ 12 bộ kiểm thử offline (0 LLM token; kết quả mới nhất: `180 passed, 1 deselected in 67.22s`):**
 >
 > ```bash
 > uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py code/final_project/tests/test_final_offline.py -k "not test_live_deepseek_smoke" -v

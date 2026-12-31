@@ -308,7 +308,7 @@ async def probe_backend(
             if isinstance(item, dict) and item.get("id")
         ]
         result["models_available"] = model_ids
-        result["model_found"] = config.model in model_ids or not model_ids
+        result["model_found"] = bool(model_ids) and config.model in model_ids
 
         if not skip_tool_check:
             chat_payload: dict[str, Any] = {

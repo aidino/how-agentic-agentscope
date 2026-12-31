@@ -2466,4 +2466,362 @@ def test_fix_round1_verified_imports_clamped_pytest_trap_probe_and_trigger_ratio
     assert 0.55 <= agent.context_config.trigger_ratio <= 0.75
 
 
+@pytest.mark.asyncio
+async def test_deep_blueprint_setup_failure_marks_session_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from final_project.consultant import pipeline as pipeline_mod
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+
+    transitions: list[str] = []
+    real_upsert = store.upsert_session
+
+    async def _recording_upsert(*args: object, **kwargs: object) -> dict:
+        if "status" in kwargs:
+            transitions.append(str(kwargs["status"]))
+        return await real_upsert(*args, **kwargs)
+
+    monkeypatch.setattr(store, "upsert_session", _recording_upsert)
+
+    def _boom_build_sop(*args: object, **kwargs: object) -> tuple:
+        raise RuntimeError("sop boom")
+
+    monkeypatch.setattr(pipeline_mod, "build_blueprint_sop", _boom_build_sop)
+
+    try:
+        bp_dir = tmp_path / "bp_setup_fail"
+        with pytest.raises(RuntimeError, match="sop boom"):
+            await pipeline_mod.run_deep_blueprint(
+                "Trigger setup failure",
+                output_dir=bp_dir,
+                model=_ScriptedModel([]),
+                indexer=indexer,
+                store=store,
+                memory_manager=mem,
+                user_id="alice",
+                session_id="setup-fail-1",
+            )
+        assert transitions == ["running", "failed"]
+        rec = await store.get_session("setup-fail-1", user_id="alice")
+        assert rec is not None and rec["status"] == "failed"
+        assert "sop boom" in str(rec["result"].get("error", ""))
+        report = json.loads((bp_dir / "verification_report.json").read_text(encoding="utf-8"))
+        assert report["status"] == "UNVERIFIED"
+        assert report["ok"] is False
+
+        # Also verify mkdir failure after claiming the session transitions cleanly to failed.
+        transitions.clear()
+        mkdir_dir = tmp_path / "bp_mkdir_fail"
+        real_mkdir = Path.mkdir
+
+        def _failing_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+            if self == mkdir_dir.resolve():
+                raise OSError("disk full")
+            real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", _failing_mkdir)
+        with pytest.raises(OSError, match="disk full"):
+            await pipeline_mod.run_deep_blueprint(
+                "Trigger mkdir failure",
+                output_dir=mkdir_dir,
+                model=_ScriptedModel([]),
+                indexer=indexer,
+                store=store,
+                memory_manager=mem,
+                user_id="alice",
+                session_id="mkdir-fail-1",
+            )
+        assert transitions == ["running", "failed"]
+        rec2 = await store.get_session("mkdir-fail-1", user_id="alice")
+        assert rec2 is not None and rec2["status"] == "failed"
+        assert "disk full" in str(rec2["result"].get("error", ""))
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_deep_blueprint_repair_refreshes_blueprint_markdown_for_result_and_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from final_project.consultant import pipeline as pipeline_mod
+    from final_project.consultant.memory import ConsultantMemoryManager, ConsultationStore
+
+    architect_out = (
+        "# Server Blueprint STALE_MARKER_V1\n\n"
+        "## Ánh xạ chương\n"
+        "- Ch 2 (`docs/part01/chapter02.md`): `ToolBase`\n\n"
+        "## Kiến trúc\n"
+        "Uses `create_server_agent`, `CheckHealthTool`, and calls `missing_ghost_fn()`.\n\n"
+        "## Checklist Production\n- Read-only tool.\n"
+    )
+    attempt1_builder = (
+        "=== FILE: tools.py ===\n"
+        "from typing import Any\n"
+        "from agentscope.message import TextBlock, ToolResultState\n"
+        "from agentscope.permission import PermissionBehavior, PermissionContext, PermissionDecision\n"
+        "from agentscope.tool import ParamsBase, ToolBase, ToolChunk\n"
+        "class MetricParams(ParamsBase):\n    host: str\n"
+        "class CheckHealthTool(ToolBase):\n"
+        "    name = 'check_health'\n"
+        "    description = 'Read-only health check'\n"
+        "    input_schema: dict[str, Any] = MetricParams.model_json_schema()\n"
+        "    is_concurrency_safe = True\n"
+        "    is_read_only = True\n"
+        "    async def check_permissions(self, tool_input: dict[str, Any], context: PermissionContext) -> PermissionDecision:\n"
+        "        return PermissionDecision(behavior=PermissionBehavior.ALLOW, message='read-only')\n"
+        "    async def call(self, host: str):\n"
+        "        yield ToolChunk(content=[TextBlock(text=f'{host}:OK')], state=ToolResultState.SUCCESS, is_last=True)\n"
+        "=== END FILE ===\n"
+        "=== FILE: agent.py ===\n"
+        "from agentscope.agent import Agent, ReActConfig\n"
+        "from agentscope.model import ChatModelBase\n"
+        "from agentscope.tool import Toolkit\n"
+        "from tools import CheckHealthTool\n"
+        "def create_server_agent(model: ChatModelBase) -> Agent:\n"
+        "    return Agent(name='ServerMonitor', system_prompt='Monitor safely', model=model, "
+        "toolkit=Toolkit(tools=[CheckHealthTool()]), react_config=ReActConfig(max_iters=4))\n"
+        "=== END FILE ===\n"
+        "=== FILE: test_offline.py ===\n"
+        "from pydantic import BaseModel\n"
+        "from agentscope.credential import OpenAICredential\n"
+        "from agentscope.formatter import OpenAIChatFormatter\n"
+        "from agentscope.message import TextBlock\n"
+        "from agentscope.model import ChatModelBase, ChatResponse\n"
+        "from agent import create_server_agent\n"
+        "class _P(BaseModel):\n    temperature: float = 0.0\n"
+        "class _M(ChatModelBase):\n"
+        "    def __init__(self):\n"
+        "        super().__init__(credential=OpenAICredential(api_key='mock'), model='m', parameters=_P(), stream=False)\n"
+        "        self.formatter = OpenAIChatFormatter()\n"
+        "    async def __call__(self, *a, **kw):\n"
+        "        return ChatResponse(content=[TextBlock(text='ok')], is_last=True)\n"
+        "def test_create():\n    assert create_server_agent(_M()).name == 'ServerMonitor'\n"
+        "=== END FILE ===\n"
+    )
+    attempt2_repair_doc = (
+        "=== FILE: BLUEPRINT.md ===\n"
+        "# Server Blueprint REPAIRED_MARKER_V2\n\n"
+        "## Ánh xạ chương\n"
+        "- Ch 2 (`docs/part01/chapter02.md`): `ToolBase`\n\n"
+        "## Kiến trúc\n"
+        "Uses `create_server_agent` and `CheckHealthTool`.\n\n"
+        "## Checklist Production\n- Read-only tool.\n"
+        "=== END FILE ===\n"
+    )
+
+    captured_judge: dict[str, str] = {}
+
+    async def _fake_judge(
+        *,
+        request_text: str,
+        output_dir: Path,
+        blueprint_markdown: str,
+        judge_model: object | None = None,
+    ) -> dict[str, object]:
+        captured_judge["blueprint_markdown"] = blueprint_markdown
+        return {"ok": True, "overall_score": 5.0, "summary": "mock ok"}
+
+    monkeypatch.setattr(pipeline_mod, "_evaluate_with_openjudge", _fake_judge)
+
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    store = ConsultationStore(tmp_path / "db.sqlite")
+    mem = ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False)
+    try:
+        res = await pipeline_mod.run_deep_blueprint(
+            "Build server monitor",
+            output_dir=tmp_path / "bp_repaired",
+            model=_ScriptedModel([architect_out, attempt1_builder, attempt2_repair_doc]),
+            indexer=indexer,
+            store=store,
+            memory_manager=mem,
+            user_id="alice",
+            enable_judge=True,
+        )
+        assert res.status == "VERIFIED"
+        assert res.attempts_used == 2
+        assert "REPAIRED_MARKER_V2" in res.blueprint_markdown
+        assert "STALE_MARKER_V1" not in res.blueprint_markdown
+        assert "REPAIRED_MARKER_V2" in captured_judge["blueprint_markdown"]
+        assert "STALE_MARKER_V1" not in captured_judge["blueprint_markdown"]
+    finally:
+        await mem.close()
+
+
+@pytest.mark.asyncio
+async def test_probe_backend_empty_models_returns_not_ok(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from final_project.consultant import cli as cli_mod
+
+    real_async_client = httpx.AsyncClient
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": []})
+    )
+
+    def _mock_client(*args: object, **kwargs: object) -> httpx.AsyncClient:
+        kwargs["transport"] = transport
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(cli_mod.httpx, "AsyncClient", _mock_client)
+    cfg = resolve_backend_config(backend="vllm", profile="e4b")
+    report = await cli_mod.probe_backend(cfg, skip_tool_check=True)
+    assert report["models_available"] == []
+    assert report["model_found"] is False
+    assert report["ok"] is False
+    assert report["error"] and cfg.model in report["error"]
+
+
+@pytest.mark.asyncio
+async def test_final_review_polish_rejected_filenames_indexer_and_probe_regex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.util
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    import httpx
+    from agentscope.sop import SOPStepRunState
+
+    from final_project.consultant import pipeline as pipeline_mod
+    from final_project.consultant.verifier import VerificationIssue, VerificationReport
+
+    # 1. Rejected filenames survive 3200-char repair prompt budget.
+    bp_dir = tmp_path / "bp_rej"
+    bp_dir.mkdir()
+    (bp_dir / "BLUEPRINT.md").write_text("# BP\n## Ánh xạ chương\n## Kiến trúc\n## Checklist Production\n", encoding="utf-8")
+    huge_report = VerificationReport(
+        ok=False,
+        status="UNVERIFIED",
+        layer1_ok=True,
+        layer2_ok=False,
+        sandbox_mode="bwrap",
+        issues=[
+            VerificationIssue(
+                layer="layer2_sandbox",
+                file="test_offline.py",
+                line=1,
+                code="SANDBOX_TEST_FAILURE",
+                message="x" * 4000,
+                hint="y" * 2000,
+            )
+        ],
+        pytest_stdout="noise\n" * 600,
+        pytest_returncode=1,
+        files_checked=["test_offline.py"],
+        reconcile_summary={"ok": True},
+    )
+
+    async def _fake_verify(*args: object, **kwargs: object) -> VerificationReport:
+        return huge_report
+
+    monkeypatch.setattr(pipeline_mod, "verify_blueprint", _fake_verify)
+    indexer = CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed())
+    await indexer.build(force=True)
+    step = pipeline_mod.BuildAndVerifyStep(
+        bp_dir,
+        model=_ScriptedModel(["=== FILE: ../bad_escape_name.py ===\nX=1\n=== END FILE ===\n"]),
+        indexer=indexer,
+        run_ctx={"blueprint_markdown": "# BP"},
+        max_attempts=2,
+    )
+    state = SOPStepRunState()
+    async for _ in step.reply_stream(None, state):
+        pass
+    msg = state.verifications[-1].message
+    assert len(msg) <= 3200
+    assert "Rejected filenames:" in msg
+    assert "bad_escape_name.py" in msg
+
+    # 2. Indexer recovers from corrupt symbols.json and unlinks stale fallback_vectors.json.
+    indexer.symbols_path.write_text("{corrupt json", encoding="utf-8")
+    indexer._symbol_index = None
+    recovered_idx = indexer.get_symbol_index()
+    assert len(recovered_idx.agentscope_api) > 0
+
+    indexer.symbols_path.write_text("{corrupt json", encoding="utf-8")
+    indexer.fallback_vectors_path.write_text("[[0.0]]", encoding="utf-8")
+    rebuild_meta = await indexer.build(force=False)
+    assert rebuild_meta["rebuilt"] is True
+    if rebuild_meta["backend_mode"] == "zvec":
+        assert not indexer.fallback_vectors_path.exists()
+
+    # 3. probe_vllm.py uses word-boundary regex for "9" and closes OpenAI client via context manager.
+    probe_path = Path(__file__).resolve().parents[1] / "scripts" / "probe_vllm.py"
+    spec = importlib.util.spec_from_file_location("probe_vllm_polish_mod", probe_path)
+    assert spec is not None and spec.loader is not None
+    probe_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe_mod)
+
+    closed_flags: list[bool] = []
+    reasoning_replies = iter(["19 workers total", "Maximum is 9 workers."])
+
+    class _FakeCompletions:
+        def create(self, **kwargs: object) -> SimpleNamespace:
+            prompt = str(kwargs["messages"][-1]["content"])  # type: ignore[index]
+            if "maximum integer number of workers" in prompt:
+                content = next(reasoning_replies)
+            else:
+                content = "ok"
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(content=content, tool_calls=[]),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2),
+            )
+
+    class _FakeOpenAI:
+        def __init__(self, **kwargs: object) -> None:
+            self.chat = SimpleNamespace(completions=_FakeCompletions())
+
+        def __enter__(self) -> _FakeOpenAI:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            closed_flags.append(True)
+
+    fake_openai_mod = ModuleType("openai")
+    fake_openai_mod.OpenAI = _FakeOpenAI  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openai", fake_openai_mod)
+
+    real_client = httpx.Client
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": [{"id": "mock-model"}]})
+    )
+
+    def _mock_sync_client(*args: object, **kwargs: object) -> httpx.Client:
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", _mock_sync_client)
+    rep_19 = probe_mod.run_probe(
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="k",
+        model_override=None,
+        timeout=5.0,
+        max_tokens=64,
+    )
+    rep_9 = probe_mod.run_probe(
+        base_url="http://127.0.0.1:8000/v1",
+        api_key="k",
+        model_override=None,
+        timeout=5.0,
+        max_tokens=64,
+    )
+    assert rep_19["reasoning_check"]["ok"] is False
+    assert rep_9["reasoning_check"]["ok"] is True
+    assert closed_flags == [True, True]
+
+
+
 

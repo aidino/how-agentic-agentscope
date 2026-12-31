@@ -59,7 +59,7 @@ Cả **Phần 1** (Ch 1–4: tiến hóa dự án *Travel Assistant* từ vòng 
 uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py code/final_project/tests/test_final_offline.py -k "not test_live_deepseek_smoke" -v
 ```
 
-*(Kết quả kiểm chứng mới nhất: **`176 passed, 1 deselected in 60.25s`**, 0 warning.)*
+*(Kết quả kiểm chứng mới nhất: **`180 passed, 1 deselected in 67.22s`**, 0 warning.)*
 
 ---
 

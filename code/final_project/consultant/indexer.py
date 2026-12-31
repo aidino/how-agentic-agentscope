@@ -1045,16 +1045,24 @@ class CourseIndexer:
                     and store_ready
                     and self.symbols_path.is_file()
                 ):
-                    self._set_chunks(cached_chunks)
-                    self._backend_mode = cached_backend
-                    self._symbol_index = ApiSymbolIndex.load(self.symbols_path)
-                    return {
-                        "rebuilt": False,
-                        "files_indexed": int(meta.get("files_indexed", len(corpus_files))),
-                        "total_chunks": len(cached_chunks),
-                        "backend_mode": self._backend_mode,
-                        "symbols_indexed": len(self._symbol_index.agentscope_api),
-                    }
+                    try:
+                        self._symbol_index = ApiSymbolIndex.load(self.symbols_path)
+                    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+                        logger.warning(
+                            "Không thể đọc symbols cache tại %s (%s); sẽ dựng lại chỉ mục.",
+                            self.symbols_path,
+                            exc,
+                        )
+                    else:
+                        self._set_chunks(cached_chunks)
+                        self._backend_mode = cached_backend
+                        return {
+                            "rebuilt": False,
+                            "files_indexed": int(meta.get("files_indexed", len(corpus_files))),
+                            "total_chunks": len(cached_chunks),
+                            "backend_mode": self._backend_mode,
+                            "symbols_indexed": len(self._symbol_index.agentscope_api),
+                        }
 
         chunks = self._build_chunks(corpus_files)
         symbol_index = build_api_symbol_index(self.repo_root)
@@ -1067,6 +1075,7 @@ class CourseIndexer:
             try:
                 await self._write_zvec(chunks, embed_model)
                 self._dense_fallback_vectors = None
+                self.fallback_vectors_path.unlink(missing_ok=True)
             except Exception as exc:
                 logger.warning(
                     "ZvecStore không khả dụng tại %s (%s); chuyển sang fallback cosine + BM25.",
@@ -1331,7 +1340,14 @@ class CourseIndexer:
         if self._symbol_index is not None:
             return self._symbol_index
         if self.symbols_path.is_file():
-            self._symbol_index = ApiSymbolIndex.load(self.symbols_path)
-            return self._symbol_index
+            try:
+                self._symbol_index = ApiSymbolIndex.load(self.symbols_path)
+                return self._symbol_index
+            except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+                logger.warning(
+                    "Không thể đọc symbols cache tại %s (%s); quét lại AST trực tiếp.",
+                    self.symbols_path,
+                    exc,
+                )
         self._symbol_index = build_api_symbol_index(self.repo_root)
         return self._symbol_index

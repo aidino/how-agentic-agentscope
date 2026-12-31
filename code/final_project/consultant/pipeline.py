@@ -327,6 +327,17 @@ def _validate_and_write_blueprint_file(
     return True, str(target)
 
 
+def _read_regular_blueprint_markdown(output_dir: Path) -> str | None:
+    """Đọc `BLUEPRINT.md` nếu là tệp thường (không phải symlink); trả `None` nếu thiếu/lỗi."""
+    bp_path = output_dir / "BLUEPRINT.md"
+    if not bp_path.is_file() or bp_path.is_symlink():
+        return None
+    try:
+        return bp_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 def _extract_delimited_files(raw_text: str) -> list[tuple[str, str]]:
     """Tách khối `=== FILE: <name> === ... === END FILE ===` sau khi bỏ qua thought channel ngoài.
 
@@ -1126,8 +1137,10 @@ class BuildAndVerifyStep(SOPStepBase):
             or symbol_index.format_compact(chapters=chapters, max_chars=2600)
         )
         blueprint_md = str(self._run_ctx.get("blueprint_markdown", "")).strip()
-        if not blueprint_md and (self._output_dir / "BLUEPRINT.md").is_file():
-            blueprint_md = (self._output_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
+        if not blueprint_md:
+            blueprint_md = (
+                _read_regular_blueprint_markdown(self._output_dir) or ""
+            ).strip()
         clipped_bp = blueprint_md[:_MAX_ARCHITECT_BLUEPRINT_CHARS]
 
         verified_imports = _build_verified_import_block(symbol_index)
@@ -1205,6 +1218,10 @@ class BuildAndVerifyStep(SOPStepBase):
             if not ok_write:
                 rejected_files.append(f"{fname}: {info}")
 
+        disk_blueprint_md = _read_regular_blueprint_markdown(self._output_dir)
+        if disk_blueprint_md is not None:
+            self._run_ctx["blueprint_markdown"] = disk_blueprint_md
+
         self._run_ctx["generated_files"] = _list_blueprint_files(self._output_dir)
         report = await verify_blueprint(
             self._output_dir,
@@ -1247,11 +1264,20 @@ class BuildAndVerifyStep(SOPStepBase):
             )
             return
 
-        repair_prompt = report.format_compact_repair_prompt(symbol_index, max_chars=3200)
+        max_repair_chars = 3200
         if rejected_files:
+            rejected_suffix = f"\nRejected filenames: {'; '.join(rejected_files)}"
+            if len(rejected_suffix) > max_repair_chars // 2:
+                rejected_suffix = rejected_suffix[: max_repair_chars // 2 - 3] + "..."
+            base_budget = max(200, max_repair_chars - len(rejected_suffix))
             repair_prompt = (
-                f"{repair_prompt}\nRejected filenames: {'; '.join(rejected_files)}"
-            )[:3200]
+                report.format_compact_repair_prompt(symbol_index, max_chars=base_budget)
+                + rejected_suffix
+            )
+        else:
+            repair_prompt = report.format_compact_repair_prompt(
+                symbol_index, max_chars=max_repair_chars
+            )
         self.record(
             state,
             False,
@@ -1308,11 +1334,12 @@ class FinalizeStep(SOPStepBase):
             return
 
         if self._enable_judge:
-            blueprint_md = str(self._run_ctx.get("blueprint_markdown", ""))
-            if not blueprint_md and (self._output_dir / "BLUEPRINT.md").is_file():
-                blueprint_md = (self._output_dir / "BLUEPRINT.md").read_text(
-                    encoding="utf-8"
-                )
+            disk_blueprint_md = _read_regular_blueprint_markdown(self._output_dir)
+            blueprint_md = (
+                disk_blueprint_md
+                if disk_blueprint_md
+                else str(self._run_ctx.get("blueprint_markdown", ""))
+            )
             judge_report = await _evaluate_with_openjudge(
                 request_text=self._request_text,
                 output_dir=self._output_dir,
@@ -1454,7 +1481,7 @@ async def run_deep_blueprint(
         "judge_report": None,
     }
     error_message: str | None = None
-    started_run = False
+    session_claimed = False
 
     async def persist_blueprint_outcome() -> BlueprintResult:
         latency_s = round(time.perf_counter() - started, 4)
@@ -1501,12 +1528,12 @@ async def run_deep_blueprint(
 
         generated_files = _list_blueprint_files(out_dir)
         attempts_used = int(run_ctx.get("attempts_used") or 0)
-        blueprint_md = str(run_ctx.get("blueprint_markdown") or "")
-        if not blueprint_md and (out_dir / "BLUEPRINT.md").is_file():
-            try:
-                blueprint_md = (out_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
-            except Exception:
-                blueprint_md = ""
+        disk_blueprint_md = _read_regular_blueprint_markdown(out_dir)
+        blueprint_md = (
+            disk_blueprint_md
+            if disk_blueprint_md
+            else str(run_ctx.get("blueprint_markdown") or "")
+        )
 
         try:
             await active_store.upsert_session(
@@ -1613,6 +1640,7 @@ async def run_deep_blueprint(
             status="running",
             output_dir=str(out_dir),
         )
+        session_claimed = True
 
         out_dir.mkdir(parents=True, exist_ok=True)
         engine, run_ctx = build_blueprint_sop(
@@ -1627,7 +1655,6 @@ async def run_deep_blueprint(
             enable_judge=enable_judge,
             on_event=on_event,
         )
-        started_run = True
 
         async for ev in engine.reply_stream(UserMsg(name="user", content=request_text)):
             if isinstance(ev, CustomEvent):
@@ -1649,7 +1676,7 @@ async def run_deep_blueprint(
         raise _wrap_backend_error_if_needed(exc, active_cfg) from exc
     finally:
         try:
-            if started_run:
+            if session_claimed:
                 result = await persist_blueprint_outcome()
         finally:
             if owns_memory:

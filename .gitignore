@@ -230,3 +230,5 @@ code/**/outputs/
 *.db
 *.db-wal
 *.db-shm
+*.gguf
+*.safetensors

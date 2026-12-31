@@ -128,4 +128,4 @@ CONSULTANT_TEST_BACKEND=deepseek CONSULTANT_LIVE_MAX_TOKENS=8192 \
 ## 5. Lưu ý cấu trúc & git hygiene
 
 - Thư mục `code/` **cố ý không có `__init__.py`** để không che khuất module chuẩn `code` của Python; import qua namespace `final_project.*` và `shared.*`.
-- Không commit `.env`, `.venv-vllm/`, weights `.gguf`/`.safetensors`, `*.db*` hay `code/final_project/outputs/` (tất cả đã được thêm vào `.gitignore`).
+- Không commit `.env`, `.venv-vllm/`, weights `.gguf`/`.safetensors` (mặc định lưu ngoài repo tại `~/.cache/huggingface/gemma4-gguf/`), `*.db*` hay `code/final_project/outputs/` (tất cả đã được thêm vào `.gitignore`).

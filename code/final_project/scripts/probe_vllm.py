@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -167,177 +168,176 @@ def run_probe(
     if not active_model:
         return report
 
-    client = OpenAI(base_url=normalized_url, api_key=api_key, timeout=timeout)
-
-    # 2. Plain completion
-    t0 = time.perf_counter()
-    try:
-        resp = client.chat.completions.create(
-            model=active_model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are a concise technical assistant.",
-                },
-                {
-                    "role": "user",
-                    "content": "Briefly explain in 2 Vietnamese sentences why sandboxing matters for a server-monitoring AI agent.",
-                },
-            ],
-            temperature=0.2,
-            max_tokens=max_tokens,
-        )
-        elapsed_s = time.perf_counter() - t0
-        choice = resp.choices[0]
-        msg = choice.message
-        content = (msg.content or "").strip()
-        usage_stats = _compute_usage_and_tps(resp, elapsed_s)
-        reasoning_info = _extract_reasoning_info(msg)
-        report["plain_completion"] = {
-            "ok": bool(content),
-            "latency_s": round(elapsed_s, 3),
-            "finish_reason": choice.finish_reason,
-            **usage_stats,
-            "reasoning": reasoning_info,
-            "content_preview": content[:320],
-        }
-    except Exception as exc:
-        report["plain_completion"] = {
-            "ok": False,
-            "latency_s": round(time.perf_counter() - t0, 3),
-            "error": f"{type(exc).__name__}: {exc}",
-        }
-
-    # 3. Reasoning check
-    t0 = time.perf_counter()
-    try:
-        resp = client.chat.completions.create(
-            model=active_model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "A server uses 1.4 GiB idle RAM, each worker uses 0.6 GiB, and total RAM is 8 GiB "
-                        "with a 1.0 GiB safety reserve. What is the maximum integer number of workers? "
-                        "Show the final integer clearly."
-                    ),
-                }
-            ],
-            temperature=0.0,
-            max_tokens=max_tokens,
-        )
-        elapsed_s = time.perf_counter() - t0
-        choice = resp.choices[0]
-        msg = choice.message
-        content = (msg.content or "").strip()
-        usage_stats = _compute_usage_and_tps(resp, elapsed_s)
-        reasoning_info = _extract_reasoning_info(msg)
-        # (8 - 1.0 - 1.4) / 0.6 = 5.6 / 0.6 = 9.33 -> 9 workers
-        report["reasoning_check"] = {
-            "ok": bool(content) and ("9" in content),
-            "expected_answer": "9",
-            "latency_s": round(elapsed_s, 3),
-            "finish_reason": choice.finish_reason,
-            **usage_stats,
-            "reasoning": reasoning_info,
-            "content_preview": content[:320],
-        }
-    except Exception as exc:
-        report["reasoning_check"] = {
-            "ok": False,
-            "latency_s": round(time.perf_counter() - t0, 3),
-            "error": f"{type(exc).__name__}: {exc}",
-        }
-
-    # 4. Tool-calling check
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "get_server_metrics",
-                "description": "Fetch live metrics for a monitored Linux host.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "host": {
-                            "type": "string",
-                            "description": "Hostname or IP, e.g. prod-web-01",
-                        },
-                        "metric": {
-                            "type": "string",
-                            "enum": ["cpu", "memory", "disk", "load"],
-                            "description": "Metric to retrieve",
-                        },
+    with OpenAI(base_url=normalized_url, api_key=api_key, timeout=timeout) as client:
+        # 2. Plain completion
+        t0 = time.perf_counter()
+        try:
+            resp = client.chat.completions.create(
+                model=active_model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You are a concise technical assistant.",
                     },
-                    "required": ["host", "metric"],
-                },
-            },
-        }
-    ]
-    t0 = time.perf_counter()
-    try:
-        resp = client.chat.completions.create(
-            model=active_model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Use the provided tool to answer infrastructure metric requests.",
-                },
-                {
-                    "role": "user",
-                    "content": "Check current cpu usage on host prod-web-01.",
-                },
-            ],
-            tools=tools,
-            tool_choice="auto",
-            temperature=0.0,
-            max_tokens=max_tokens,
-        )
-        elapsed_s = time.perf_counter() - t0
-        choice = resp.choices[0]
-        msg = choice.message
-        tool_calls = list(msg.tool_calls or [])
-        usage_stats = _compute_usage_and_tps(resp, elapsed_s)
-        reasoning_info = _extract_reasoning_info(msg)
+                    {
+                        "role": "user",
+                        "content": "Briefly explain in 2 Vietnamese sentences why sandboxing matters for a server-monitoring AI agent.",
+                    },
+                ],
+                temperature=0.2,
+                max_tokens=max_tokens,
+            )
+            elapsed_s = time.perf_counter() - t0
+            choice = resp.choices[0]
+            msg = choice.message
+            content = (msg.content or "").strip()
+            usage_stats = _compute_usage_and_tps(resp, elapsed_s)
+            reasoning_info = _extract_reasoning_info(msg)
+            report["plain_completion"] = {
+                "ok": bool(content),
+                "latency_s": round(elapsed_s, 3),
+                "finish_reason": choice.finish_reason,
+                **usage_stats,
+                "reasoning": reasoning_info,
+                "content_preview": content[:320],
+            }
+        except Exception as exc:
+            report["plain_completion"] = {
+                "ok": False,
+                "latency_s": round(time.perf_counter() - t0, 3),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
 
-        parsed_args: dict[str, Any] | None = None
-        parse_ok = False
-        tool_name: str | None = None
-        raw_args: str | None = None
-        if tool_calls:
-            fn = tool_calls[0].function
-            tool_name = fn.name
-            raw_args = fn.arguments
-            try:
-                loaded = json.loads(raw_args)
-                if isinstance(loaded, dict):
-                    parsed_args = loaded
-                    parse_ok = (
-                        tool_name == "get_server_metrics"
-                        and isinstance(loaded.get("host"), str)
-                        and isinstance(loaded.get("metric"), str)
-                    )
-            except json.JSONDecodeError:
-                parse_ok = False
+        # 3. Reasoning check
+        t0 = time.perf_counter()
+        try:
+            resp = client.chat.completions.create(
+                model=active_model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": (
+                            "A server uses 1.4 GiB idle RAM, each worker uses 0.6 GiB, and total RAM is 8 GiB "
+                            "with a 1.0 GiB safety reserve. What is the maximum integer number of workers? "
+                            "Show the final integer clearly."
+                        ),
+                    }
+                ],
+                temperature=0.0,
+                max_tokens=max_tokens,
+            )
+            elapsed_s = time.perf_counter() - t0
+            choice = resp.choices[0]
+            msg = choice.message
+            content = (msg.content or "").strip()
+            usage_stats = _compute_usage_and_tps(resp, elapsed_s)
+            reasoning_info = _extract_reasoning_info(msg)
+            # (8 - 1.0 - 1.4) / 0.6 = 5.6 / 0.6 = 9.33 -> 9 workers
+            report["reasoning_check"] = {
+                "ok": bool(content) and bool(re.search(r"\b9\b", content)),
+                "expected_answer": "9",
+                "latency_s": round(elapsed_s, 3),
+                "finish_reason": choice.finish_reason,
+                **usage_stats,
+                "reasoning": reasoning_info,
+                "content_preview": content[:320],
+            }
+        except Exception as exc:
+            report["reasoning_check"] = {
+                "ok": False,
+                "latency_s": round(time.perf_counter() - t0, 3),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
 
-        report["tool_call_check"] = {
-            "ok": parse_ok,
-            "latency_s": round(elapsed_s, 3),
-            "finish_reason": choice.finish_reason,
-            **usage_stats,
-            "tool_call_count": len(tool_calls),
-            "tool_name": tool_name,
-            "raw_arguments": raw_args,
-            "parsed_arguments": parsed_args,
-            "reasoning": reasoning_info,
-            "content_preview": (msg.content or "")[:200],
-        }
-    except Exception as exc:
-        report["tool_call_check"] = {
-            "ok": False,
-            "latency_s": round(time.perf_counter() - t0, 3),
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+        # 4. Tool-calling check
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "get_server_metrics",
+                    "description": "Fetch live metrics for a monitored Linux host.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "host": {
+                                "type": "string",
+                                "description": "Hostname or IP, e.g. prod-web-01",
+                            },
+                            "metric": {
+                                "type": "string",
+                                "enum": ["cpu", "memory", "disk", "load"],
+                                "description": "Metric to retrieve",
+                            },
+                        },
+                        "required": ["host", "metric"],
+                    },
+                },
+            }
+        ]
+        t0 = time.perf_counter()
+        try:
+            resp = client.chat.completions.create(
+                model=active_model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Use the provided tool to answer infrastructure metric requests.",
+                    },
+                    {
+                        "role": "user",
+                        "content": "Check current cpu usage on host prod-web-01.",
+                    },
+                ],
+                tools=tools,
+                tool_choice="auto",
+                temperature=0.0,
+                max_tokens=max_tokens,
+            )
+            elapsed_s = time.perf_counter() - t0
+            choice = resp.choices[0]
+            msg = choice.message
+            tool_calls = list(msg.tool_calls or [])
+            usage_stats = _compute_usage_and_tps(resp, elapsed_s)
+            reasoning_info = _extract_reasoning_info(msg)
+
+            parsed_args: dict[str, Any] | None = None
+            parse_ok = False
+            tool_name: str | None = None
+            raw_args: str | None = None
+            if tool_calls:
+                fn = tool_calls[0].function
+                tool_name = fn.name
+                raw_args = fn.arguments
+                try:
+                    loaded = json.loads(raw_args)
+                    if isinstance(loaded, dict):
+                        parsed_args = loaded
+                        parse_ok = (
+                            tool_name == "get_server_metrics"
+                            and isinstance(loaded.get("host"), str)
+                            and isinstance(loaded.get("metric"), str)
+                        )
+                except json.JSONDecodeError:
+                    parse_ok = False
+
+            report["tool_call_check"] = {
+                "ok": parse_ok,
+                "latency_s": round(elapsed_s, 3),
+                "finish_reason": choice.finish_reason,
+                **usage_stats,
+                "tool_call_count": len(tool_calls),
+                "tool_name": tool_name,
+                "raw_arguments": raw_args,
+                "parsed_arguments": parsed_args,
+                "reasoning": reasoning_info,
+                "content_preview": (msg.content or "")[:200],
+            }
+        except Exception as exc:
+            report["tool_call_check"] = {
+                "ok": False,
+                "latency_s": round(time.perf_counter() - t0, 3),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
 
     # Refresh VRAM reading after inference.
     report["nvidia_smi_after"] = _query_nvidia_smi()

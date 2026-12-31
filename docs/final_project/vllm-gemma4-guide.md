@@ -172,6 +172,8 @@ Hoặc đặt cố định trong `.env` (tham khảo `.env.example`):
 | `DEEPSEEK_API_KEY` | *(bắt buộc khi dùng DeepSeek)* | Khóa API DeepSeek Cloud |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | Tên model DeepSeek |
 
+> **Mẹo đồng bộ context size:** `serve_llama_gguf.sh` mặc định khởi chạy `llama-server` với `-c 12288`. Khi chạy CLI (`consult`, `blueprint`, `serve`) với server GGUF mặc định, hãy đặt `LOCAL_LLM_CONTEXT_SIZE=12288` (hoặc truyền `--context-size 12288`) để đồng bộ giới hạn ngữ cảnh phía client.
+
 ---
 
 ## 7. Ma trận xử lý sự cố (Troubleshooting Matrix)
