@@ -2235,3 +2235,42 @@ async def test_fastapi_service_shutdown_cancels_queued_blueprint_and_restart_eve
             assert events
             assert events[-1]["type"] == "SESSION_TERMINAL"
             assert "orphaned" in events[-1]["error"]
+
+
+def test_local_serving_scripts_syntax_and_probe_cli_help() -> None:
+    """Kiểm tra cú pháp bash -n, quyền thực thi và CLI --help của bộ script local."""
+    import subprocess
+    import sys
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("install_vllm.sh", "serve_vllm.sh", "serve_llama_gguf.sh"):
+        script = scripts_dir / name
+        assert script.is_file(), f"Missing script: {script}"
+        assert os.access(script, os.X_OK), f"Script must be executable: {script}"
+        syntax = subprocess.run(
+            ["bash", "-n", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert syntax.returncode == 0, f"bash -n failed for {name}: {syntax.stderr}"
+        help_res = subprocess.run(
+            ["bash", str(script), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert help_res.returncode == 0, f"--help failed for {name}: {help_res.stderr}"
+
+    probe_script = scripts_dir / "probe_vllm.py"
+    assert probe_script.is_file(), f"Missing probe script: {probe_script}"
+    probe_help = subprocess.run(
+        [sys.executable, str(probe_script), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe_help.returncode == 0, f"probe_vllm.py --help failed: {probe_help.stderr}"
+    assert "--base-url" in probe_help.stdout
+    assert "--model" in probe_help.stdout
+
