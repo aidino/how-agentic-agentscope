@@ -1,6 +1,6 @@
 # Mã nguồn `how-agentic-agentscope`
 
-Thư mục `code/` chứa tiện ích dùng chung tối giản (`shared/`) và 10 thư mục chương (`chapter01/` … `chapter10/`).
+Thư mục `code/` chứa tiện ích dùng chung tối giản (`shared/`), 10 thư mục chương (`chapter01/` … `chapter10/`) và dự án cuối khóa (`final_project/`).
 
 > **Quy ước quan trọng:** Thư mục `code/` **cố ý không có file `__init__.py`** để không che khuất module `code` của thư viện chuẩn Python. Cấu hình `setuptools` (`where = ["code"]`) và `pytest` (`pythonpath = ["code"]`) cho phép import trực tiếp:
 >
@@ -40,11 +40,12 @@ Thư mục `code/` chứa tiện ích dùng chung tối giản (`shared/`) và 1
 | Ch 8 — Agentic RL | `--extra dev --extra rl` | `uv run pytest code/chapter08/tests/test_ch08_offline.py -v` | ✅ |
 | Ch 9 — Embodied Agent | `--extra dev` | `uv run pytest code/chapter09/tests/test_ch09_offline.py -v` | ✅ |
 | Ch 10 — Agent Infra | `--extra dev --extra infra` | `uv run pytest code/chapter10/tests/test_ch10_offline.py -v` | ✅ |
+| **Final Project — AI-Agent Consultant** | `--extra dev --extra rag --extra memory --extra infra` | `uv run pytest code/final_project/tests/test_final_offline.py -v` | ✅ |
 
-> **Chạy toàn bộ 11 bộ kiểm thử offline (0 LLM token):**
+> **Chạy toàn bộ 12 bộ kiểm thử offline (0 LLM token; kết quả mới nhất: `176 passed, 1 deselected in 60.25s`):**
 >
 > ```bash
-> uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py -k "not test_live_deepseek_smoke" -v
+> uv run pytest code/shared/tests/ code/chapter*/tests/test_*_offline.py code/final_project/tests/test_final_offline.py -k "not test_live_deepseek_smoke" -v
 > ```
 >
-> Mỗi chương còn có kèm bộ kiểm thử trực tiếp với DeepSeek API tại `code/chapterNN/tests/test_chNN_live.py` (cần `DEEPSEEK_API_KEY` trong `.env`).
+> Mỗi chương còn có kèm bộ kiểm thử trực tiếp với DeepSeek API tại `code/chapterNN/tests/test_chNN_live.py` (cần `DEEPSEEK_API_KEY` trong `.env`). Với Final Project, xem hướng dẫn live (`CONSULTANT_TEST_BACKEND=vllm|deepseek`), CLI 6 lệnh và FastAPI/`curl` tại [`code/final_project/README.md`](final_project/README.md), [`docs/final_project/architecture.md`](../docs/final_project/architecture.md), và [`docs/final_project/vllm-gemma4-guide.md`](../docs/final_project/vllm-gemma4-guide.md).
