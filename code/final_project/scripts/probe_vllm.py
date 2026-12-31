@@ -101,6 +101,15 @@ def _compute_usage_and_tps(resp: Any, elapsed_s: float) -> dict[str, Any]:
     }
 
 
+def _compute_overall_ok(report: dict[str, Any]) -> bool:
+    return bool(
+        report["models_endpoint"].get("ok")
+        and report["plain_completion"].get("ok")
+        and report["reasoning_check"].get("ok")
+        and report["tool_call_check"].get("ok")
+    )
+
+
 def run_probe(
     *,
     base_url: str,
@@ -332,11 +341,7 @@ def run_probe(
 
     # Refresh VRAM reading after inference.
     report["nvidia_smi_after"] = _query_nvidia_smi()
-    report["overall_ok"] = bool(
-        report["models_endpoint"].get("ok")
-        and report["plain_completion"].get("ok")
-        and report["tool_call_check"].get("ok")
-    )
+    report["overall_ok"] = _compute_overall_ok(report)
     return report
 
 

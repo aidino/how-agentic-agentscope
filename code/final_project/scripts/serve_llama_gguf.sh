@@ -153,17 +153,20 @@ PY
   local tag
   tag="$(echo "$urls" | head -n 1)"
   echo "==> Selected llama.cpp release: $tag"
-  local tmp_dir
-  tmp_dir="$(mktemp -d "$LLAMA_CPP_DIR/.dl.XXXXXX")"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  _LLAMA_TMP_DIR="$(mktemp -d "$LLAMA_CPP_DIR/.dl.XXXXXX")"
+  trap 'rm -rf "${_LLAMA_TMP_DIR:-}"' EXIT
 
   while IFS=$'\t' read -r asset_name asset_url; do
     [[ -z "$asset_name" ]] && continue
     echo "==> Fetching $asset_name"
-    curl -fSL --retry 3 --retry-delay 2 -o "$tmp_dir/$asset_name" "$asset_url"
+    curl -fSL --retry 3 --retry-delay 2 -o "$_LLAMA_TMP_DIR/$asset_name" "$asset_url"
     echo "==> Extracting $asset_name"
-    tar -xzf "$tmp_dir/$asset_name" -C "$LLAMA_CPP_DIR"
+    tar -xzf "$_LLAMA_TMP_DIR/$asset_name" -C "$LLAMA_CPP_DIR"
   done <<< "$(echo "$urls" | tail -n +2)"
+
+  rm -rf "$_LLAMA_TMP_DIR"
+  _LLAMA_TMP_DIR=""
+  trap - EXIT
 }
 
 if ! SERVER_BIN="$(find_llama_server)"; then

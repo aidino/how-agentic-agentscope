@@ -201,9 +201,11 @@ class VerificationReport:
             used += len(entry) + 1
 
         if not self.layer2_ok and self.pytest_stdout and "Skipped Layer 2" not in self.pytest_stdout:
-            tail = self.pytest_stdout.strip()[-1600:]
-            pytest_line = f"pytest_output:\n{tail}"
-            if used + len(pytest_line) + 1 <= issue_budget:
+            prefix = "pytest_output:\n"
+            remaining = min(1600, issue_budget - used - len(prefix) - 1)
+            if remaining > 100:
+                tail = self.pytest_stdout.strip()[-remaining:]
+                pytest_line = f"{prefix}{tail}"
                 lines.append(pytest_line)
                 used += len(pytest_line) + 1
 

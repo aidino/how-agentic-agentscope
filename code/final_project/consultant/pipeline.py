@@ -162,7 +162,7 @@ _CORE_VERIFIED_IMPORTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("agentscope.message", ("TextBlock", "ToolResultState", "UserMsg")),
     ("agentscope.middleware", ("ReplyBudgetControlMiddleware",)),
     ("agentscope.model", ("ChatModelBase", "ChatResponse", "DeepSeekChatModel", "OpenAIChatModel")),
-    ("agentscope.permission", ("PermissionBehavior", "PermissionContext", "PermissionMode", "PermissionRule")),
+    ("agentscope.permission", ("PermissionBehavior", "PermissionContext", "PermissionDecision", "PermissionMode", "PermissionRule")),
     ("agentscope.state", ("AgentState",)),
     ("agentscope.tool", ("ParamsBase", "ToolBase", "ToolChunk", "Toolkit")),
     ("agentscope.workspace", ("LocalWorkspace",)),
@@ -657,6 +657,24 @@ async def _evaluate_with_openjudge(
     }
 
 
+def _compute_trigger_ratio(model: ChatModelBase, *, default: float = 0.70) -> float:
+    """Tính `trigger_ratio` trong `[0.55, 0.75]` để luôn giữ headroom cho completion."""
+    ctx = getattr(model, "context_size", None)
+    params = getattr(model, "parameters", None)
+    max_tok = getattr(params, "max_tokens", None) if params is not None else None
+    if (
+        isinstance(ctx, (int, float))
+        and not isinstance(ctx, bool)
+        and ctx > 0
+        and isinstance(max_tok, (int, float))
+        and not isinstance(max_tok, bool)
+        and max_tok > 0
+    ):
+        raw = (float(ctx) - float(max_tok)) / float(ctx)
+        return round(min(0.75, max(0.55, raw)), 3)
+    return min(0.75, max(0.55, default))
+
+
 def create_fast_consult_agent(
     model: ChatModelBase,
     indexer: CourseIndexer,
@@ -687,7 +705,10 @@ def create_fast_consult_agent(
         middlewares=middlewares,
         state=AgentState(permission_context=build_consult_permission_context()),
         offloader=LocalWorkspace(workdir=str(offload_path)),
-        context_config=ContextConfig(tool_result_limit=1600, trigger_ratio=0.88),
+        context_config=ContextConfig(
+            tool_result_limit=1600,
+            trigger_ratio=_compute_trigger_ratio(model),
+        ),
         react_config=ReActConfig(max_iters=6),
     )
 
@@ -1155,7 +1176,10 @@ class BuildAndVerifyStep(SOPStepBase):
             state=AgentState(
                 permission_context=build_builder_permission_context(self._output_dir)
             ),
-            context_config=ContextConfig(tool_result_limit=2400, trigger_ratio=0.78),
+            context_config=ContextConfig(
+                tool_result_limit=2400,
+                trigger_ratio=_compute_trigger_ratio(self._model),
+            ),
             react_config=ReActConfig(max_iters=6),
         )
 

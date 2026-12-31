@@ -2374,3 +2374,96 @@ def test_verifier_cross_module_relocation_hint_and_test_helper_reconcile(
     assert reconcile["ok"] is True
 
 
+def test_fix_round1_verified_imports_clamped_pytest_trap_probe_and_trigger_ratio(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    from final_project.consultant.memory import ConsultantMemoryManager
+    from final_project.consultant.pipeline import (
+        _build_verified_import_block,
+        _compute_trigger_ratio,
+        create_fast_consult_agent,
+    )
+    from final_project.consultant.verifier import VerificationIssue, VerificationReport
+
+    # 1. PermissionDecision must be included in _build_verified_import_block.
+    idx = build_api_symbol_index()
+    import_block = _build_verified_import_block(idx)
+    perm_lines = [ln for ln in import_block.splitlines() if "from agentscope.permission import" in ln]
+    assert perm_lines and "PermissionDecision" in perm_lines[0], import_block
+
+    # 2. Clamped pytest_output tail must survive tight repair prompt budget.
+    long_pytest = ("line of traceback noise " * 80) + "\nFINAL_ASSERTION_MARKER: 1 failed in 0.5s"
+    report = VerificationReport(
+        ok=False,
+        status="UNVERIFIED",
+        layer1_ok=True,
+        layer2_ok=False,
+        sandbox_mode="bwrap",
+        issues=[
+            VerificationIssue(
+                layer="layer2_sandbox",
+                file="test_offline.py",
+                line=None,
+                code="SANDBOX_TEST_FAILURE",
+                message="Standalone pytest failed (exit 1): 1 failed",
+                hint="Inspect pytest output and fix failing assertions.",
+            )
+        ],
+        pytest_stdout=long_pytest,
+        pytest_returncode=1,
+        files_checked=["test_offline.py"],
+        reconcile_summary={"ok": True},
+    )
+    repair = report.format_compact_repair_prompt(idx, max_chars=900)
+    assert len(repair) <= 900
+    assert "pytest_output:" in repair, repair
+    assert "FINAL_ASSERTION_MARKER: 1 failed in 0.5s" in repair, repair
+
+    # 3. serve_llama_gguf.sh uses EXIT trap (not RETURN) with explicit cleanup/reset.
+    serve_gguf = (Path(__file__).resolve().parents[1] / "scripts" / "serve_llama_gguf.sh").read_text(
+        encoding="utf-8"
+    )
+    trap_lines = [ln.strip() for ln in serve_gguf.splitlines() if ln.strip().startswith("trap ")]
+    assert any("EXIT" in ln for ln in trap_lines), trap_lines
+    assert any(ln == "trap - EXIT" for ln in trap_lines), trap_lines
+    assert not any("RETURN" in ln for ln in trap_lines), trap_lines
+
+    # 4. probe_vllm.py overall_ok includes reasoning_check.ok.
+    probe_path = Path(__file__).resolve().parents[1] / "scripts" / "probe_vllm.py"
+    spec = importlib.util.spec_from_file_location("probe_vllm_mod", probe_path)
+    assert spec is not None and spec.loader is not None
+    probe_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe_mod)
+    base_rep = {
+        "models_endpoint": {"ok": True},
+        "plain_completion": {"ok": True},
+        "reasoning_check": {"ok": False},
+        "tool_call_check": {"ok": True},
+    }
+    assert probe_mod._compute_overall_ok(base_rep) is False
+    base_rep["reasoning_check"]["ok"] = True
+    assert probe_mod._compute_overall_ok(base_rep) is True
+
+    # 5. _compute_trigger_ratio always stays in [0.55, 0.75] and preserves headroom.
+    assert _compute_trigger_ratio(SimpleNamespace(context_size=8192, parameters=SimpleNamespace(max_tokens=4096))) == 0.55
+    assert _compute_trigger_ratio(SimpleNamespace(context_size=12288, parameters=SimpleNamespace(max_tokens=4096))) == 0.667
+    assert _compute_trigger_ratio(SimpleNamespace(context_size=65536, parameters=SimpleNamespace(max_tokens=8192))) == 0.75
+    assert _compute_trigger_ratio(SimpleNamespace()) == 0.70
+
+    env_file = tmp_path / "empty.env"
+    env_file.write_text("", encoding="utf-8")
+    local_model = create_consultant_model(backend="vllm", profile="e4b", env_path=env_file)
+    agent = create_fast_consult_agent(
+        local_model,
+        CourseIndexer(index_dir=tmp_path / "idx", embedding_model=_make_fake_embed()),
+        ConsultantMemoryManager(tmp_path / "mem", use_local_embedding=False),
+        offload_dir=tmp_path / "offload",
+    )
+    assert agent.context_config is not None
+    assert 0.55 <= agent.context_config.trigger_ratio <= 0.75
+
+
+
