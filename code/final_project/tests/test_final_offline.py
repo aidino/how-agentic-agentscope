@@ -2274,3 +2274,103 @@ def test_local_serving_scripts_syntax_and_probe_cli_help() -> None:
     assert "--base-url" in probe_help.stdout
     assert "--model" in probe_help.stdout
 
+
+def test_default_max_tokens_per_backend_and_cross_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_LLM_MODEL", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("DEEPSEEK_API_KEY=sk-test-fake-key\n", encoding="utf-8")
+
+    vllm_cfg = resolve_backend_config(backend="vllm", profile="e4b", env_path=env_file)
+    ds_cfg = resolve_backend_config(backend="deepseek", env_path=env_file)
+    assert vllm_cfg.max_tokens == 4096
+    assert vllm_cfg.context_size == 8192
+    assert ds_cfg.max_tokens == 8192
+
+    switched_ds = create_consultant_model(vllm_cfg, backend="deepseek", env_path=env_file)
+    assert isinstance(switched_ds, DeepSeekChatModel)
+    assert switched_ds.parameters is not None
+    assert switched_ds.parameters.max_tokens == 8192
+
+    switched_vllm = create_consultant_model(ds_cfg, backend="vllm", env_path=env_file)
+    assert isinstance(switched_vllm, OpenAIChatModel)
+    assert switched_vllm.parameters is not None
+    assert switched_vllm.parameters.max_tokens == 4096
+
+
+def test_extract_delimited_files_strips_outer_markdown_fence_for_python() -> None:
+    from final_project.consultant.pipeline import _extract_delimited_files
+
+    raw = (
+        "=== FILE: test_offline.py ===\n"
+        "```python\n"
+        "def test_ok():\n"
+        "    assert True\n"
+        "```\n"
+        "=== END FILE ===\n"
+        "=== FILE: agent.py ===\n"
+        "~~~python\n"
+        "MSG = '```keep inner```'\n"
+        "~~~\n"
+        "=== END FILE ===\n"
+    )
+    extracted = dict(_extract_delimited_files(raw))
+    assert extracted["test_offline.py"].startswith("def test_ok():\n")
+    assert "```" not in extracted["test_offline.py"]
+    assert extracted["agent.py"] == "MSG = '```keep inner```'\n"
+
+
+def test_verifier_cross_module_relocation_hint_and_test_helper_reconcile(
+    tmp_path: Path,
+) -> None:
+    from final_project.consultant.verifier import verify_blueprint_static
+
+    index = build_api_symbol_index()
+    bp = tmp_path / "bp_reloc"
+    bp.mkdir()
+    (bp / "BLUEPRINT.md").write_text(
+        "# Blueprint\nUses `build_agent`, `PingTool`, and test helper `MockChatModel`.\n",
+        encoding="utf-8",
+    )
+    (bp / "tools.py").write_text(
+        "from agentscope.message import ToolChunk\n"
+        "from agentscope.tool import ToolResultState\n"
+        "from agentscope.tool.params import ParamsBase\n"
+        "class PingTool:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    (bp / "agent.py").write_text(
+        "def build_agent():\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    (bp / "test_offline.py").write_text(
+        "class MockChatModel:\n"
+        "    pass\n"
+        "def test_stub():\n"
+        "    assert MockChatModel() is not None\n",
+        encoding="utf-8",
+    )
+
+    ok, issues, reconcile = verify_blueprint_static(bp, index)
+    assert ok is False
+    hints_by_msg = {i.message: i.hint for i in issues if i.code == "UNKNOWN_AGENTSCOPE_SYMBOL"}
+    assert any(
+        "ToolChunk" in msg and hint.startswith("Use exact import: from agentscope.tool import ToolChunk")
+        for msg, hint in hints_by_msg.items()
+    ), hints_by_msg
+    assert any(
+        "ToolResultState" in msg and hint.startswith("Use exact import: from agentscope.message import ToolResultState")
+        for msg, hint in hints_by_msg.items()
+    ), hints_by_msg
+    assert any(
+        "ParamsBase" in msg and hint.startswith("Use exact import: from agentscope.tool import ParamsBase")
+        for msg, hint in hints_by_msg.items()
+    ), hints_by_msg
+    assert not any(i.code == "DOC_CODE_MISMATCH" for i in issues), issues
+    assert reconcile["ok"] is True
+
+

@@ -23,7 +23,9 @@ DEFAULT_OUTPUTS_DIR: Path = FINAL_PROJECT_DIR / "outputs"
 
 DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8000/v1"
 DEFAULT_LOCAL_API_KEY = "local-vllm"
-DEFAULT_MAX_TOKENS = 2048
+DEFAULT_LOCAL_MAX_TOKENS = 4096
+DEFAULT_DEEPSEEK_MAX_TOKENS = 8192
+DEFAULT_MAX_TOKENS = DEFAULT_LOCAL_MAX_TOKENS
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_DEEPSEEK_CONTEXT_SIZE = 65536
 
@@ -157,8 +159,13 @@ def resolve_backend_config(
     resolved_profile = _normalize_profile(raw_profile)
     profile_spec = LOCAL_PROFILES[resolved_profile]
 
+    default_max_tokens = (
+        DEFAULT_DEEPSEEK_MAX_TOKENS
+        if resolved_backend == "deepseek"
+        else DEFAULT_LOCAL_MAX_TOKENS
+    )
     resolved_max_tokens = _parse_positive_int(
-        DEFAULT_MAX_TOKENS if max_tokens is None else max_tokens,
+        default_max_tokens if max_tokens is None else max_tokens,
         "max_tokens",
     )
     resolved_temperature = _validate_temperature(
@@ -271,7 +278,11 @@ def create_consultant_model(
                 ),
                 base_url=config.base_url if same_backend else None,
                 context_size=config.context_size if same_backend else None,
-                max_tokens=config.max_tokens if max_tokens is None else max_tokens,
+                max_tokens=(
+                    max_tokens
+                    if max_tokens is not None
+                    else (config.max_tokens if same_backend else None)
+                ),
                 temperature=config.temperature if temperature is None else temperature,
                 env_path=env_path,
             )

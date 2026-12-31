@@ -57,7 +57,7 @@ def _selected_backend() -> Literal["vllm", "deepseek"]:
     )
 
 
-def _probe_local_model_id(base_url: str, api_key: str) -> str | None:
+def _probe_local_model_info(base_url: str, api_key: str) -> tuple[str | None, int | None]:
     try:
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         with httpx.Client(timeout=2.0) as client:
@@ -66,10 +66,13 @@ def _probe_local_model_id(base_url: str, api_key: str) -> str | None:
             payload = resp.json()
             for item in payload.get("data") or []:
                 if isinstance(item, dict) and item.get("id"):
-                    return str(item["id"])
+                    meta = item.get("meta")
+                    raw_ctx = meta.get("n_ctx") if isinstance(meta, dict) else None
+                    n_ctx = int(raw_ctx) if isinstance(raw_ctx, int) and raw_ctx > 0 else None
+                    return str(item["id"]), n_ctx
     except Exception:
-        return None
-    return None
+        return None, None
+    return None, None
 
 
 def _resolve_live_config_or_skip() -> BackendConfig:
@@ -83,7 +86,7 @@ def _resolve_live_config_or_skip() -> BackendConfig:
         return resolve_backend_config(backend="deepseek", max_tokens=max_tokens)
 
     base_cfg = resolve_backend_config(backend="vllm", max_tokens=max_tokens)
-    served_model = _probe_local_model_id(base_cfg.base_url, base_cfg.api_key)
+    served_model, served_ctx = _probe_local_model_info(base_cfg.base_url, base_cfg.api_key)
     if served_model is None:
         pytest.skip(
             f"Local OpenAI-compatible server không phản hồi tại {base_cfg.base_url}. "
@@ -91,13 +94,20 @@ def _resolve_live_config_or_skip() -> BackendConfig:
         )
 
     explicit_model = read_env_value("LOCAL_LLM_MODEL") or read_env_value("VLLM_MODEL")
+    resolved_ctx = served_ctx or base_cfg.context_size
     if explicit_model:
-        return base_cfg
+        return resolve_backend_config(
+            backend="vllm",
+            model=explicit_model,
+            base_url=base_cfg.base_url,
+            context_size=resolved_ctx,
+            max_tokens=max_tokens,
+        )
     return resolve_backend_config(
         backend="vllm",
         model=served_model,
         base_url=base_cfg.base_url,
-        context_size=base_cfg.context_size,
+        context_size=resolved_ctx,
         max_tokens=max_tokens,
     )
 

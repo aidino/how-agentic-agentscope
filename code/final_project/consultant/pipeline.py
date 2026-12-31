@@ -72,7 +72,7 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 _MAX_GROUNDING_TOKENS = 1800
 _MAX_ARCHITECT_BLUEPRINT_CHARS = 5000
-_MAX_REPAIR_FILE_SNIPPET_CHARS = 1800
+_MAX_REPAIR_FILE_SNIPPET_CHARS = 3600
 _CITATION_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])"
     r"((?:docs|code)/[A-Za-z0-9_./-]+\.(?:md|py|toml|json|yaml|yml|sh)|README\.md)"
@@ -93,10 +93,11 @@ _FAST_CONSULT_SYSTEM_PROMPT = (
     "`how-agentic-agentscope`.\n"
     "Quy tắc:\n"
     "- Trả lời đúng ngôn ngữ người dùng (ưu tiên tiếng Việt nếu câu hỏi tiếng Việt).\n"
-    "- Dùng công cụ chỉ đọc (`search_course_hybrid`, `read_course_excerpt`, "
-    "`lookup_agentscope_api`, `search_memory`) khi cần tra cứu giáo trình, mã nguồn, "
-    "chữ ký API thật hoặc ký ức phiên trước.\n"
-    "- Luôn trích dẫn đường dẫn cụ thể dạng `docs/...` hoặc `code/...` cho mọi khuyến nghị.\n"
+    "- BẮT BUỘC gọi công cụ `search_course_hybrid(query=..., top_k=3)` (và `lookup_agentscope_api` khi cần) "
+    "TRƯỚC KHI trả lời để giữ context gọn, không bị nén mất nguồn.\n"
+    "- Kết thúc câu trả lời bằng mục `## Nguồn trích dẫn` liệt kê nguyên văn trường `source_path` "
+    "(dạng `docs/...` hoặc `code/...`) do tool trả về; "
+    "KHÔNG trích dẫn `chunk_id` (như `ch10_...`, `guide_...`) và TUYỆT ĐỐI KHÔNG tự bịa đường dẫn rút gọn như `docs/ch01/...` hay `code/ch02/...`.\n"
     "- Chỉ đề xuất API thật của `agentscope==2.0.13`; cấm gợi ý API cũ "
     "(`agentscope.agents`, `ReActAgent`, `DialogAgent`, `InMemoryMemory`, `agentscope.init`).\n"
     "- Không ghi file trong chế độ Fast Consult; trả lời súc tích, rõ ràng, thực chiến."
@@ -104,28 +105,71 @@ _FAST_CONSULT_SYSTEM_PROMPT = (
 _ARCHITECT_SYSTEM_PROMPT = (
     "Bạn là ArchitectAgent thiết kế kiến trúc AI Agent dựa trên giáo trình "
     "`how-agentic-agentscope` và `agentscope==2.0.13`.\n"
-    "Hãy xuất ĐÚNG nội dung tệp `BLUEPRINT.md` (Markdown gọn, rõ ràng) với đủ 3 mục bắt buộc:\n"
-    "1. `## Ánh xạ chương` (nêu rõ chương liên quan và đường dẫn `docs/...` hoặc `code/...`).\n"
-    "2. `## Kiến trúc` (có sơ đồ Mermaid và nêu rõ tên lớp/hàm Standalone sẽ tạo trong "
-    "`tools.py` và `agent.py`).\n"
+    "Hãy xuất ĐÚNG nội dung tệp `BLUEPRINT.md` (Markdown gọn, súc tích <= 80 dòng) với đủ 3 mục bắt buộc:\n"
+    "1. `## Ánh xạ chương` (BẮT BUỘC ghi nguyên văn ít nhất 1 đường dẫn `.md`/`.py` dạng `docs/...` hoặc `code/...` từ Grounding Packet; "
+    "không tự bịa `part03`, không chỉ ghi `ch02`/`Ch 02` trơn, và KHÔNG bọc tên hàm minh họa từ giáo trình như `` `compress_context()` `` trong backtick nếu không cài đặt thật).\n"
+    "2. `## Kiến trúc` (có sơ đồ Mermaid gọn và CHỈ liệt kê 3–6 lớp/hàm production sẽ cài đặt thật trong "
+    "`tools.py` và `agent.py`; KHÔNG liệt kê `build_app`/`create_app`/helper kiểm thử `Mock*` làm symbol production).\n"
     "3. `## Checklist Production` (bảo mật, phân quyền tool, ngân sách token, sandbox, kiểm thử).\n"
-    "Chỉ dùng API thật trong allowlist `agentscope==2.0.13`, KHÔNG dùng `shared.*` hay `chapter*.*`."
+    "Chỉ dùng API thật trong allowlist `agentscope==2.0.13`, KHÔNG dùng `shared.*`, `chapter*.*`, "
+    "`ReActAgent`, `InMemoryMemory`, `agentscope.agents`, `agentscope.tools`, `agentscope.llm`."
 )
 _BUILDER_SYSTEM_PROMPT = (
     "Bạn là CodeBuilderAgent sinh mã Python Standalone chuẩn `agentscope==2.0.13`.\n"
     "Yêu cầu bắt buộc:\n"
-    "- Tạo đủ 3 tệp phẳng trong thư mục blueprint: `tools.py`, `agent.py`, `test_offline.py`.\n"
-    "- Ghi bằng công cụ `write_blueprint_file` HOẶC trả khối định dạng:\n"
-    "  === FILE: tools.py ===\n  ...mã Python...\n  === END FILE ===\n"
-    "- CHỈ import từ `agentscope.*` (đúng chữ ký 2.0.13), stdlib, PyPI, hoặc import cục bộ "
-    "giữa `tools` và `agent`. TUYỆT ĐỐI CẤM `shared.*`, `chapter*.*`, `final_project.*`, "
-    "`dotenv`, `.env`, `shell=True`, `os.system`, và API cũ (`agentscope.agents`, `ReActAgent`, "
-    "`InMemoryMemory`).\n"
-    "- Mọi `ToolBase` subclass phải khai báo `input_schema = Params.model_json_schema()`, "
-    "`check_permissions`, và `call(...)` yield `ToolChunk(..., state=ToolResultState.SUCCESS, is_last=True)`.\n"
-    "- Mọi mock `ChatModelBase` trong `test_offline.py` phải truyền `credential`, `model`, "
-    "`parameters`, `stream=False`, gắn `self.formatter = OpenAIChatFormatter()`, và trả "
-    "`ChatResponse(content=[...], is_last=True)`."
+    "- Tạo đủ 3 tệp phẳng trong thư mục blueprint: `tools.py`, `agent.py`, `test_offline.py` "
+    "(mỗi tệp gọn 60–120 dòng, chạy offline không mạng/không GPU/không SSH thật).\n"
+    "- Ưu tiên xuất trực tiếp cả 3 khối định dạng trong 1 lượt (KHÔNG bọc Markdown ```python bên trong):\n"
+    "  === FILE: tools.py ===\n  ...mã Python thuần...\n  === END FILE ===\n"
+    "  === FILE: agent.py ===\n  ...mã Python thuần...\n  === END FILE ===\n"
+    "  === FILE: test_offline.py ===\n  ...mã Python thuần...\n  === END FILE ===\n"
+    "  (Hoặc dùng `write_blueprint_file` từng tệp nhỏ.)\n"
+    "- CHỈ import chính xác từ khối Verified Imports `agentscope==2.0.13` được cung cấp, stdlib, PyPI, "
+    "hoặc import cục bộ giữa `tools` và `agent`.\n"
+    "- CẤM `try/except ImportError` fallback sang module `agentscope.*` đoán mò.\n"
+    "- TUYỆT ĐỐI CẤM `shared.*`, `chapter*.*`, `final_project.*`, `dotenv`, `.env`, `shell=True`, "
+    "`os.system`, và module cũ/sai (`agentscope.agents`, `agentscope.tools`, `agentscope.llm`, "
+    "`agentscope.tool.params`, `agentscope.mcp._base`, `ReActAgent`, `InMemoryMemory`).\n"
+    "- Hợp đồng `Toolkit`, `Agent`, `AgentState`, `UserMsg`:\n"
+    "  * `Toolkit(tools=[tool1, tool2])` (hoặc `toolkit.add_tool(t)`, tra cứu qua `await toolkit.get_tool_schemas()` / `toolkit.get_tool(name)` — KHÔNG có `.register_tool()` hay `.tools`!).\n"
+    "  * `Agent(name='...', system_prompt='...', model=model, toolkit=toolkit, "
+    "state=AgentState(session_id='s1'), context_config=ContextConfig(), react_config=ReActConfig(max_iters=4))` "
+    "(KHÔNG dùng `llm=`, `tools=`, `config=`, và `AgentState` KHÔNG có `name=`).\n"
+    "  * Gọi `await agent.reply(UserMsg(name='user', content='...'))` — TUYỆT ĐỐI KHÔNG truyền `str` thô.\n"
+    "- Hợp đồng `ToolBase`: khai báo `name`, `description`, `input_schema = ParamsModel.model_json_schema()`, "
+    "`async def check_permissions(self, tool_input, context) -> PermissionDecision` trả về "
+    "`PermissionDecision(behavior=PermissionBehavior.ALLOW, message='ok')` (KHÔNG trả string `'PERMIT'`), và "
+    "`async def call(self, **kwargs) -> ToolChunk` trả về "
+    "`ToolChunk(content=[TextBlock(text=...)], state=ToolResultState.SUCCESS, is_last=True)` "
+    "(LƯU Ý: `ToolResultState`, `TextBlock`, `UserMsg` nằm ở `agentscope.message`, KHÔNG phải `agentscope.tool`! "
+    "Và `ToolResultState` chỉ có `SUCCESS`, `ERROR`, `INTERRUPTED`, `DENIED`, `RUNNING` — KHÔNG có `FAILURE`).\n"
+    "- Hợp đồng mock `ChatModelBase` trong `test_offline.py`: gọi "
+    "`super().__init__(credential=OpenAICredential(api_key='mock'), model='mock', "
+    "parameters=OpenAIChatModel.Parameters(), stream=False); self.formatter = OpenAIChatFormatter()`, "
+    "và cài `async def _call_api(self, model_name: str, messages: list, tools=None, tool_choice=None, **kwargs) -> ChatResponse` "
+    "trả `ChatResponse(content=[TextBlock(text=...)], is_last=True)` (KHÔNG cài `generate()`!).\n"
+    "- `test_offline.py` BẮT BUỘC có ít nhất 1 hàm ĐỒNG BỘ `def test_...():` chuẩn pytest (bên trong gọi `asyncio.run(...)` "
+    "và `assert ...`) — TUYỆT ĐỐI KHÔNG dùng `async def test_...():` (pytest standalone không bật asyncio auto), "
+    "và KHÔNG chỉ viết `run_offline_test()` hoặc `if __name__ == '__main__'`.\n"
+    "- Giữ `tools.py`/`agent.py` tối giản: ưu tiên `Agent`, `Toolkit(tools=[...])`, `ReActConfig`, `ToolBase`, "
+    "`ParamsBase`, `TextBlock`, `ToolChunk`, `ToolResultState`, `AgentState`, `Permission*`, `LocalWorkspace` "
+    "(không cần kéo `AsyncSQLAlchemyStorage`/`InMemoryMessageBus`/`LocalWorkspaceManager` vào bản offline)."
+)
+_CORE_VERIFIED_IMPORTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("agentscope.agent", ("Agent", "ContextConfig", "InjectionConfig", "ReActConfig")),
+    ("agentscope.credential", ("DeepSeekCredential", "OpenAICredential")),
+    ("agentscope.formatter", ("OpenAIChatFormatter",)),
+    ("agentscope.message", ("TextBlock", "ToolResultState", "UserMsg")),
+    ("agentscope.middleware", ("ReplyBudgetControlMiddleware",)),
+    ("agentscope.model", ("ChatModelBase", "ChatResponse", "DeepSeekChatModel", "OpenAIChatModel")),
+    ("agentscope.permission", ("PermissionBehavior", "PermissionContext", "PermissionMode", "PermissionRule")),
+    ("agentscope.state", ("AgentState",)),
+    ("agentscope.tool", ("ParamsBase", "ToolBase", "ToolChunk", "Toolkit")),
+    ("agentscope.workspace", ("LocalWorkspace",)),
+)
+_OUTER_FENCE_RE = re.compile(
+    r"^(?:[ \t]*\r?\n)*(`{3,}|~{3,})[A-Za-z0-9_+-]*[ \t]*\r?\n(.*?)\r?\n\1[ \t]*(?:\r?\n[ \t]*)*$",
+    re.DOTALL,
 )
 
 __all__ = [
@@ -241,6 +285,30 @@ def _atomic_write_text(target: Path, content: str) -> None:
         raise
 
 
+def _strip_outer_markdown_fence(content: str) -> str:
+    """Loại bỏ một lớp Markdown fence bọc ngoài (```` ```python ... ``` ````) nếu có."""
+    if not content:
+        return content
+    match = _OUTER_FENCE_RE.match(content)
+    if match is None:
+        return content
+    return match.group(2) + "\n"
+
+
+def _build_verified_import_block(symbol_index: ApiSymbolIndex) -> str:
+    """Sinh khối import chuẩn `agentscope==2.0.13` được xác thực từ `symbol_index`."""
+    lines: list[str] = []
+    for module_name, symbols in _CORE_VERIFIED_IMPORTS:
+        verified = [
+            sym
+            for sym in symbols
+            if symbol_index.has_agentscope_symbol(module_name, sym)
+        ]
+        if verified:
+            lines.append(f"from {module_name} import {', '.join(verified)}")
+    return "\n".join(lines)
+
+
 def _validate_and_write_blueprint_file(
     output_dir: Path,
     filename: str,
@@ -251,11 +319,10 @@ def _validate_and_write_blueprint_file(
     target, err = _resolve_safe_blueprint_path(output_dir, clean_name)
     if err is not None or target is None:
         return False, err or f"Rejected unsafe filename: {filename!r}"
-    cleaned = (
-        strip_python_thought_channels(raw_content)
-        if clean_name.endswith(".py")
-        else strip_gemma_thought_channels(raw_content)
-    )
+    if clean_name.endswith(".py"):
+        cleaned = strip_python_thought_channels(_strip_outer_markdown_fence(raw_content))
+    else:
+        cleaned = strip_gemma_thought_channels(raw_content)
     _atomic_write_text(target, cleaned)
     return True, str(target)
 
@@ -297,7 +364,10 @@ def _extract_delimited_files(raw_text: str) -> list[tuple[str, str]]:
             pos = body_start
             continue
         if fname:
-            extracted.append((fname, text[body_start : close_match.start()]))
+            body = text[body_start : close_match.start()]
+            if fname.lower().endswith(".py"):
+                body = _strip_outer_markdown_fence(body)
+            extracted.append((fname, body))
         pos = close_match.end()
 
     return extracted
@@ -420,9 +490,15 @@ def _format_failing_file_snippets(
     if report is None or max_chars <= 0:
         return ""
     failing_files: list[str] = []
-    for issue in report.issues:
-        if issue.file.endswith(".py") and issue.file not in failing_files:
-            failing_files.append(issue.file)
+    has_layer2 = any(issue.layer == "layer2_sandbox" for issue in report.issues)
+    if has_layer2:
+        for name in ("tools.py", "agent.py", "test_offline.py"):
+            if (output_dir / name).is_file() and name not in failing_files:
+                failing_files.append(name)
+    else:
+        for issue in report.issues:
+            if issue.file.endswith(".py") and issue.file not in failing_files:
+                failing_files.append(issue.file)
     if not failing_files:
         for fallback in ("agent.py", "tools.py", "test_offline.py"):
             if (output_dir / fallback).is_file():
@@ -434,7 +510,7 @@ def _format_failing_file_snippets(
         if not target.is_file() or target.is_symlink():
             continue
         content = target.read_text(encoding="utf-8", errors="replace").strip()
-        snippet = content[:600] + ("\n# ...[truncated]..." if len(content) > 600 else "")
+        snippet = content[:1200] + ("\n# ...[truncated]..." if len(content) > 1200 else "")
         block = f"Current {fname}:\n```python\n{snippet}\n```"
         if blocks and used + len(block) + 1 > max_chars:
             break
@@ -611,7 +687,7 @@ def create_fast_consult_agent(
         middlewares=middlewares,
         state=AgentState(permission_context=build_consult_permission_context()),
         offloader=LocalWorkspace(workdir=str(offload_path)),
-        context_config=ContextConfig(tool_result_limit=2400, trigger_ratio=0.7),
+        context_config=ContextConfig(tool_result_limit=1600, trigger_ratio=0.88),
         react_config=ReActConfig(max_iters=6),
     )
 
@@ -1033,11 +1109,19 @@ class BuildAndVerifyStep(SOPStepBase):
             blueprint_md = (self._output_dir / "BLUEPRINT.md").read_text(encoding="utf-8")
         clipped_bp = blueprint_md[:_MAX_ARCHITECT_BLUEPRINT_CHARS]
 
+        verified_imports = _build_verified_import_block(symbol_index)
+        verified_section = (
+            f"\n\n## Verified Imports (copy verbatim — NO try/except fallbacks)\n```python\n{verified_imports}\n```"
+            if verified_imports
+            else ""
+        )
         if attempt == 1:
             prompt = (
-                f"## BLUEPRINT.md\n{clipped_bp}\n\n"
+                f"## BLUEPRINT.md\n{clipped_bp}{verified_section}\n\n"
                 f"## Allowlist API agentscope==2.0.13\n{symbol_compact}\n\n"
-                "Hãy sinh `tools.py`, `agent.py`, `test_offline.py` Standalone chạy offline."
+                "Hãy sinh `tools.py`, `agent.py`, `test_offline.py` Standalone chạy offline "
+                "(mỗi tệp gọn 60–120 dòng, xuất bằng `=== FILE: <name> === ... === END FILE ===` "
+                "KHÔNG bọc ```python bên trong)."
             )
         else:
             prev_repair = (
@@ -1050,11 +1134,13 @@ class BuildAndVerifyStep(SOPStepBase):
             prompt = (
                 f"## Sửa lỗi lần {attempt}/{self.max_attempts}\n"
                 f"{prev_repair}\n\n"
-                f"{snippets}\n\n"
+                f"{snippets}{verified_section}\n\n"
                 f"## BLUEPRINT.md (rút gọn)\n{clipped_bp[:2400]}\n\n"
                 f"## Allowlist API agentscope==2.0.13\n{symbol_compact}\n\n"
-                "Hãy xuất lại các tệp đã sửa lỗi (dùng `write_blueprint_file` hoặc "
-                "`=== FILE: <name> === ... === END FILE ===`)."
+                "Hãy xuất lại các tệp đã sửa lỗi (dùng `=== FILE: <name> === ... === END FILE ===` "
+                "không bọc ```python bên trong, hoặc `write_blueprint_file`). Copy chính xác import từ Verified Imports; "
+                "nếu có lỗi `DOC_CODE_MISMATCH`, hãy cài đặt symbol thiếu trong `agent.py`/`tools.py` "
+                "hoặc xuất lại `=== FILE: BLUEPRINT.md ===` đã đồng bộ với code."
             )
 
         builder = Agent(
@@ -1069,7 +1155,7 @@ class BuildAndVerifyStep(SOPStepBase):
             state=AgentState(
                 permission_context=build_builder_permission_context(self._output_dir)
             ),
-            context_config=ContextConfig(tool_result_limit=2400, trigger_ratio=0.75),
+            context_config=ContextConfig(tool_result_limit=2400, trigger_ratio=0.78),
             react_config=ReActConfig(max_iters=6),
         )
 
@@ -1137,11 +1223,11 @@ class BuildAndVerifyStep(SOPStepBase):
             )
             return
 
-        repair_prompt = report.format_compact_repair_prompt(symbol_index, max_chars=2200)
+        repair_prompt = report.format_compact_repair_prompt(symbol_index, max_chars=3200)
         if rejected_files:
             repair_prompt = (
                 f"{repair_prompt}\nRejected filenames: {'; '.join(rejected_files)}"
-            )[:2200]
+            )[:3200]
         self.record(
             state,
             False,

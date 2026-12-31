@@ -19,7 +19,7 @@ Environment variables:
   LLAMA_FORCE_DOWNLOAD  1 to re-run hf download even if file exists (default: 0)
   LLAMA_HOST            Bind host (default: 127.0.0.1)
   LLAMA_PORT            Bind port (default: 8000)
-  LLAMA_CTX_SIZE        Context window size (default: 8192)
+  LLAMA_CTX_SIZE        Context window size (default: 12288)
   LLAMA_NGL             GPU layers to offload (default: 99)
   LLAMA_MIN_FREE_GIB    Minimum free disk space in GiB (default: 8)
   LLAMA_EXTRA_ARGS      Optional extra CLI arguments for llama-server
@@ -56,7 +56,7 @@ LLAMA_CACHE_DIR="${LLAMA_CACHE_DIR:-$HOME/.cache/huggingface/gemma4-gguf}"
 LLAMA_FORCE_DOWNLOAD="${LLAMA_FORCE_DOWNLOAD:-0}"
 HOST="${LLAMA_HOST:-127.0.0.1}"
 PORT="${LLAMA_PORT:-8000}"
-CTX_SIZE="${LLAMA_CTX_SIZE:-8192}"
+CTX_SIZE="${LLAMA_CTX_SIZE:-12288}"
 NGL="${LLAMA_NGL:-99}"
 MIN_FREE_GIB="${LLAMA_MIN_FREE_GIB:-8}"
 

@@ -164,6 +164,11 @@ class VerificationReport:
         for issue in self.issues:
             if issue.code not in {"UNKNOWN_AGENTSCOPE_SYMBOL", "BANNED_LEGACY_API"}:
                 continue
+            if issue.hint and issue.hint.startswith("Use exact import: "):
+                line = f"- {issue.hint}"
+                if line not in sig_lines:
+                    sig_lines.append(line)
+                continue
             candidates = _suggest_agentscope_entries(issue.message, symbol_index, limit=2)
             for key, sig in candidates:
                 if key not in seen_keys:
@@ -196,7 +201,7 @@ class VerificationReport:
             used += len(entry) + 1
 
         if not self.layer2_ok and self.pytest_stdout and "Skipped Layer 2" not in self.pytest_stdout:
-            tail = self.pytest_stdout.strip()[-500:]
+            tail = self.pytest_stdout.strip()[-1600:]
             pytest_line = f"pytest_output:\n{tail}"
             if used + len(pytest_line) + 1 <= issue_budget:
                 lines.append(pytest_line)
@@ -283,7 +288,39 @@ def _suggest_agentscope_entries(
     return result
 
 
+def _find_exact_symbol_relocations(
+    sym_part: str,
+    symbol_index: ApiSymbolIndex,
+) -> list[tuple[str, str]]:
+    """Tìm các module `agentscope.*` khác xuất chính xác tên symbol `sym_part`."""
+    matches = [
+        (entry.module, entry.symbol)
+        for entry in symbol_index.agentscope_api.values()
+        if entry.symbol == sym_part
+    ]
+    # Ưu tiên module công khai (không có segment nội bộ `_foo`).
+    matches.sort(key=lambda item: (any(p.startswith("_") for p in item[0].split(".")), len(item[0]), item[0]))
+    deduped: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in matches:
+        if item not in seen:
+            seen.add(item)
+            deduped.append(item)
+    return deduped
+
+
 def _hint_for_unknown_symbol(full_name: str, symbol_index: ApiSymbolIndex) -> str:
+    if "." in full_name:
+        _, sym_part = full_name.rsplit(".", 1)
+        relocations = _find_exact_symbol_relocations(sym_part, symbol_index)
+        if relocations:
+            best_mod, best_sym = relocations[0]
+            hint = f"Use exact import: from {best_mod} import {best_sym}"
+            if len(relocations) > 1:
+                alts = ", ".join(f"from {m} import {s}" for m, s in relocations[1:3])
+                hint += f" (alternatives: {alts})"
+            return hint
+
     suggestions = _suggest_agentscope_entries(full_name, symbol_index, limit=3)
     if not suggestions:
         return "Verify the module and symbol name against agentscope==2.0.13."
